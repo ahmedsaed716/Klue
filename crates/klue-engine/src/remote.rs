@@ -100,8 +100,9 @@ pub struct Sync {
     /// Every line's id in order, when the order changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Vec<String>>,
-    /// Lines that changed. Their history holds only samples recorded since, unless the line
-    /// is in `history_full`.
+    /// Lines that changed. Their history holds only samples recorded since, and their
+    /// statistics only the days from the first that changed, unless the line is in
+    /// `history_full`.
     pub accounts: Vec<Account>,
     #[serde(default)]
     pub history_full: BTreeSet<String>,
@@ -131,9 +132,12 @@ impl Sync {
             match mirror.accounts.iter_mut().find(|a| a.id == incoming.id) {
                 Some(mine) if !self.history_full.contains(&incoming.id) => {
                     let history = std::mem::take(&mut mine.history);
+                    let stats = std::mem::take(&mut mine.stats);
                     *mine = incoming.clone();
                     mine.history = history;
                     mine.history.merge(&incoming.history);
+                    mine.stats = stats;
+                    mine.stats.merge(&incoming.stats);
                 }
                 Some(mine) => *mine = incoming.clone(),
                 None => mirror.accounts.push(incoming.clone()),

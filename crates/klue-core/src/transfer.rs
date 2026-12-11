@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Carrier, LineType, Usage,
     history::History,
+    stats::Stats,
     store::{Account, AlertPrefs, RefreshEvery},
 };
 
@@ -95,6 +96,8 @@ pub struct Line {
     pub usage: Option<Usage>,
     #[serde(default)]
     pub history: History,
+    #[serde(default, skip_serializing_if = "Stats::is_empty")]
+    pub stats: Stats,
     pub created_at: DateTime<Utc>,
     /// The password, sealed: base64 of the nonce and then the sealed bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,8 +126,10 @@ impl Export {
         Ok(Export { format: FORMAT.into(), version: VERSION, exported_at: Utc::now(), app_version: app_version.into(), seal, lines })
     }
 
+    /// Compact: written out, a year of daily statistics alone would run to tens of thousands
+    /// of lines.
     pub fn to_json(&self) -> Vec<u8> {
-        serde_json::to_vec_pretty(self).unwrap_or_default()
+        serde_json::to_vec(self).unwrap_or_default()
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, TransferError> {
@@ -208,6 +213,7 @@ impl From<&Account> for Line {
             main_bundle: a.main_bundle.clone(),
             usage: a.usage.clone(),
             history: a.history.clone(),
+            stats: a.stats.clone(),
             created_at: a.created_at,
             password: None,
         }
@@ -242,6 +248,7 @@ impl Line {
         a.main_bundle = self.main_bundle.clone();
         a.usage = self.usage.clone();
         a.history = self.history.clone();
+        a.stats = self.stats.clone();
         a.created_at = self.created_at;
         a
     }
@@ -249,7 +256,7 @@ impl Line {
     /// Brings this copy into the same number on this computer: the usage history both have,
     /// and the latest reading if this one is newer. Its settings here stay as they are.
     pub fn merge_into(&self, account: &mut Account) {
-        account.history.merge(&self.history);
+        account.take_history(&self.history, &self.stats);
         if self.usage.as_ref().map(|u| u.fetched_at) > account.usage.as_ref().map(|u| u.fetched_at) {
             account.usage = self.usage.clone();
         }

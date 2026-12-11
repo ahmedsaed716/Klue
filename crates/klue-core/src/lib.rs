@@ -10,6 +10,7 @@ mod http;
 pub use http::{ProxyConfig, set_proxy, try_proxy, web_client};
 mod json;
 pub mod model;
+pub mod stats;
 pub mod store;
 pub mod transfer;
 pub mod update;

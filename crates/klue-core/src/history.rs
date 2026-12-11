@@ -244,7 +244,7 @@ fn tolerance(total: f64) -> f64 {
 
 /// Drops readings that dip and come straight back (e.g. a 0 while the carrier's system
 /// was busy).
-fn without_glitches(samples: &[Sample]) -> Vec<Sample> {
+pub(crate) fn without_glitches(samples: &[Sample]) -> Vec<Sample> {
     let mut out: Vec<Sample> = Vec::with_capacity(samples.len());
     for (i, s) in samples.iter().enumerate() {
         if let (Some(before), Some(after)) = (out.last(), samples.get(i + 1)) {
@@ -260,16 +260,16 @@ fn without_glitches(samples: &[Sample]) -> Vec<Sample> {
     out
 }
 
-/// Samples since the last renewal or top-up: a jump up in what's left, or a new total,
-/// starts over.
+/// Whether the bundle renewed or was topped up between two readings: what's left jumped
+/// up, or the total changed.
+pub(crate) fn renewed(a: Sample, b: Sample) -> bool {
+    let slack = tolerance(a.total);
+    b.remaining > a.remaining + slack || (b.total - a.total).abs() > slack
+}
+
+/// Samples since the last renewal or top-up.
 fn current_stretch(samples: &[Sample]) -> &[Sample] {
-    let start = samples
-        .windows(2)
-        .rposition(|w| {
-            let slack = tolerance(w[0].total);
-            w[1].remaining > w[0].remaining + slack || (w[1].total - w[0].total).abs() > slack
-        })
-        .map_or(0, |i| i + 1);
+    let start = samples.windows(2).rposition(|w| renewed(w[0], w[1])).map_or(0, |i| i + 1);
     &samples[start..]
 }
 

@@ -55,9 +55,8 @@ pub trait Remote: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub data: AppData,
-    /// With related bundles consolidated (the setting), the lines that change, by id. See
-    /// [`Snapshot::shown`].
-    pub consolidated: BTreeMap<String, Account>,
+    /// The lines shown otherwise than they're kept, by id. See [`Snapshot::shown`].
+    pub as_shown: BTreeMap<String, Account>,
     /// Accounts with a refresh in flight.
     pub refreshing: BTreeSet<String>,
     /// A Refresh all is running (its refreshes are also in `refreshing`).
@@ -70,9 +69,11 @@ impl Snapshot {
         self.refreshing.contains(id)
     }
 
-    /// A line as it's shown: consolidated, when that's the setting and it changes anything.
+    /// A line as it's shown: its related bundles consolidated, when that's the setting and it
+    /// changes anything, and with statistics worked out from its history when it has none
+    /// kept (a server older than 0.8.0, or no refresh since updating).
     pub fn shown<'a>(&'a self, account: &'a Account) -> &'a Account {
-        self.consolidated.get(&account.id).unwrap_or(account)
+        self.as_shown.get(&account.id).unwrap_or(account)
     }
 
     /// The line with this id, as it's shown.
@@ -81,12 +82,28 @@ impl Snapshot {
     }
 }
 
-/// [`Snapshot::consolidated`] for `data`.
-pub fn consolidated(data: &AppData) -> BTreeMap<String, Account> {
-    if !data.settings.consolidate {
-        return BTreeMap::new();
+/// [`Snapshot::as_shown`] for `data`.
+pub fn as_shown(data: &AppData) -> BTreeMap<String, Account> {
+    let mut out = BTreeMap::new();
+    for a in &data.accounts {
+        let with_stats = (a.stats.is_empty() && !a.history.bundles.is_empty()).then(|| {
+            let mut a = a.clone();
+            a.take_history(&Default::default(), &Default::default());
+            a
+        });
+        let base = with_stats.as_ref().unwrap_or(a);
+        match data.settings.consolidate.then(|| base.consolidated()).flatten() {
+            Some(shown) => {
+                out.insert(a.id.clone(), shown);
+            }
+            None => {
+                if let Some(shown) = with_stats {
+                    out.insert(a.id.clone(), shown);
+                }
+            }
+        }
     }
-    data.accounts.iter().filter_map(|a| a.consolidated().map(|c| (a.id.clone(), c))).collect()
+    out
 }
 
 /// A captcha the model couldn't read, for a person to type.
@@ -176,7 +193,7 @@ impl Engine {
     pub fn snapshot(&self) -> Snapshot {
         let data = self.data.lock().expect("data lock").clone();
         Snapshot {
-            consolidated: consolidated(&data),
+            as_shown: as_shown(&data),
             data,
             refreshing: self.refreshing.lock().expect("refreshing lock").clone(),
             refreshing_all: self.refreshing_all.load(Ordering::Relaxed),
@@ -592,12 +609,13 @@ impl Engine {
     }
 
     /// Readings a computer took while the server was away: the newer reading wins, the
-    /// histories merge, and alerts it showed count as sent.
+    /// histories merge (and the statistics are worked out again from them), and alerts it
+    /// showed count as sent.
     pub fn take_readings(&self, readings: Vec<Reading>) {
         self.update(|d| {
             for r in readings {
                 let Some(a) = d.account_mut(&r.id) else { continue };
-                a.history.merge(&r.history);
+                a.take_history(&r.history, &Default::default());
                 if a.usage.as_ref().is_none_or(|u| u.fetched_at < r.usage.fetched_at) {
                     a.last_attempt = Some(r.usage.fetched_at);
                     a.last_error = None;
@@ -814,10 +832,10 @@ impl Engine {
     }
 }
 
-/// A line from another copy, merged into this one: both histories, the newer reading, and
-/// the alerts either has sent. Names and settings set here stay.
+/// A line from another copy, merged into this one: both histories and statistics, the newer
+/// reading, and the alerts either has sent. Names and settings set here stay.
 fn merge_line(mine: &mut Account, theirs: Account) {
-    mine.history.merge(&theirs.history);
+    mine.take_history(&theirs.history, &theirs.stats);
     let newer = match (&mine.usage, &theirs.usage) {
         (Some(m), Some(t)) => t.fetched_at > m.fetched_at,
         (None, Some(_)) => true,

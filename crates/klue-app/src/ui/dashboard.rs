@@ -10,16 +10,18 @@ use klue_core::{
     Bundle, BundleState, Unit, Usage, format,
     history::{self, Analysis},
     model::PaymentKind,
+    stats::{self, Spent},
     store::{Account, BundleAlert, Lang, LeadUnit, Threshold, ThresholdMode},
 };
 
 use super::{
     Ctx, El,
+    bars::{self, Bars, Grid},
     chart::{self, Chart},
     gap, hline, stat, vline,
 };
 use crate::{
-    app::{Message, ModalKind},
+    app::{Message, ModalKind, UsageView},
     assets::Icon,
     i18n,
     theme,
@@ -477,8 +479,8 @@ fn money_and_line<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> 
     ctx.row(vec![left.into(), vline(p.dv, 2.0), right.into()]).align_y(Alignment::Start).into()
 }
 
-/// Usage graph for the bundle on the quota card, with averages; just estimates while
-/// there's too little history.
+/// Usage of the bundle on the quota card: this cycle's graph, with averages (just estimates
+/// while there's too little history), or past cycles and months.
 fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a> {
     let p = ctx.p;
     let s = ctx.s;
@@ -492,7 +494,11 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
         (bundle.starts_at, bundle.expires_at)
     };
     let a = history::analyse(account.history.samples(&bundle.key), bundle, since, until, ctx.now);
-    let hours = !a.hourly.is_empty() && (ctx.app.usage_hours || a.daily.is_empty());
+    let view = ctx.app.usage_view;
+    let hours = match view {
+        UsageView::Now => !a.hourly.is_empty() && (ctx.app.usage_hours || a.daily.is_empty()),
+        _ => ctx.app.usage_hours,
+    };
 
     let name = if index == 0 { usage.package_in(ctx.lang).unwrap_or_else(|| bundle.name_in(ctx.lang)) } else { bundle.name_in(ctx.lang) };
     let mut head: Vec<El<'a>> = vec![
@@ -501,7 +507,23 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
         ctx.muted("·", 13.0).into(),
         ctx.muted(name.to_string(), 13.0).into(),
         super::fill_x(),
+        ctx.segmented(
+            [(s.usage_now, UsageView::Now), (s.usage_cycles, UsageView::Cycles), (s.usage_months, UsageView::Months)]
+                .into_iter()
+                .map(|(label, v)| (label.to_string(), v == view, Some(Message::UsageView(v))))
+                .collect(),
+            30.0,
+            12.5,
+        ),
     ];
+    if view != UsageView::Now {
+        head.push(ctx.segmented(vec![(s.usage_days.to_string(), !hours, Some(Message::UsageHours(false))), (s.usage_hours.to_string(), hours, Some(Message::UsageHours(true)))], 30.0, 12.5));
+        let mut section = column![ctx.row(head).spacing(8).align_y(Alignment::Center)].spacing(16).align_x(ctx.start());
+        for part in past(ctx, account, usage, bundle, since, hours) {
+            section = section.push(part);
+        }
+        return container(section).padding(super::pad4(22.0, 0.0, 6.0, 0.0)).into();
+    }
     if a.enough() {
         let (days_ok, hours_ok) = (!a.daily.is_empty(), !a.hourly.is_empty());
         head.push(ctx.segmented_tips(
@@ -513,7 +535,7 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
             12.5,
         ));
     }
-    let mut section = column![ctx.row(head).spacing(8)].spacing(16).align_x(ctx.start());
+    let mut section = column![ctx.row(head).spacing(8).align_y(Alignment::Center)].spacing(16).align_x(ctx.start());
     if !a.enough() {
         let mut body = s.not_enough_body.to_string();
         if let Some(e) = &a.estimate {
@@ -532,6 +554,120 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
         section = section.push(canvas(graph).width(Length::Fill).height(chart::HEIGHT)).push(ctx.muted(note, 12.0));
     }
     container(section).padding(super::pad4(22.0, 0.0, 6.0, 0.0)).into()
+}
+
+/// Past cycles or months from the statistics: a bar for each, and the one picked day by day
+/// or hour by hour, with its figures. `current` is when the cycle under way started.
+fn past<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage, bundle: &'a Bundle, current: Option<chrono::DateTime<chrono::Utc>>, hours: bool) -> Vec<El<'a>> {
+    let p = ctx.p;
+    let s = ctx.s;
+    let months = ctx.app.usage_view == UsageView::Months;
+    let ledger = account.stats.ledger(&bundle.key);
+    let mut periods = ledger.map(|l| if months { l.months(ctx.now) } else { l.cycles(current, ctx.now) }).unwrap_or_default();
+    // The cycle under way is as big as the bundle is now, whatever was added to it.
+    if !months
+        && let Some(last) = periods.last_mut()
+        && bundle.total > 0.0
+    {
+        last.total = Some(bundle.total);
+    }
+    let Some(ledger) = ledger.filter(|_| !periods.is_empty()) else {
+        return vec![notice(ctx, Icon::Info, p.tx, s.nothing_saved_title, s.nothing_saved_body.to_string())];
+    };
+    let n = periods.len();
+    // The latest one that's over, unless one is picked.
+    let picked = ctx.app.usage_pick.and_then(|t| periods.iter().position(|q| q.start == t)).unwrap_or(n.saturating_sub(2));
+    let q = periods[picked];
+    let ongoing = picked + 1 == n;
+    let unit = bundle.unit;
+    let overview = Bars { span: if months { bars::Span::Months } else { bars::Span::Cycles }, bars: periods.clone(), picked: Some(picked), ongoing: true, unit, p, lang: ctx.lang };
+
+    // Its name, between arrows to the one before and after; mirrored in Arabic.
+    let title = if months {
+        i18n::month_label(q.start, ctx.lang)
+    } else {
+        let end = if ongoing { bundle.expires_at.or(usage.renews_at).filter(|e| *e > q.start).unwrap_or(q.end) } else { q.end };
+        i18n::range_label(q.start, end, ctx.lang)
+    };
+    let step = |icon: Icon, to: Option<usize>, tip: &'a str| {
+        let b = button(container(ctx.icon(icon, 15.0, if to.is_some() { p.tx } else { p.dv })).center(Length::Fill))
+            .width(30)
+            .height(30)
+            .padding(0)
+            .style(theme::ghost(p.mu, p.sf, 8.0))
+            .on_press_maybe(to.map(|i| Message::UsagePick(Some(periods[i].start))));
+        ctx.tip(b, tip)
+    };
+    let (back, ahead) = if ctx.rtl() { (Icon::ChevronRight, Icon::ChevronLeft) } else { (Icon::ChevronLeft, Icon::ChevronRight) };
+    let mut title_row: Vec<El<'a>> = vec![step(back, picked.checked_sub(1), s.earlier), ctx.bold(title, 15.0).into(), step(ahead, (picked + 1 < n).then_some(picked + 1), s.later)];
+    if ongoing {
+        title_row.push(ctx.muted(format!("· {}", s.so_far), 13.0).into());
+    }
+
+    // Its days, the first and last counted only from and to its edges.
+    let end = q.end.min(ctx.now);
+    let (first, last) = (stats::local_date(q.start), stats::local_date(end - chrono::Duration::seconds(1)).max(stats::local_date(q.start)));
+    let days: Vec<Spent> = ledger.days(first, last).into_iter().map(|d| Spent { used: ledger.between(d.start.max(q.start), d.end.min(q.end)), ..d }).collect();
+    let grid: Vec<(chrono::DateTime<chrono::Utc>, Option<[f64; 24]>)> = days
+        .iter()
+        .map(|d| {
+            let date = stats::local_date(d.start);
+            let hours = ledger.hours(date).map(|mut h| {
+                // Hours outside it (or that the clocks skipped) count for nothing here.
+                for (i, v) in h.iter_mut().enumerate() {
+                    if stats::local_time(date, i as u32).is_none_or(|at| at + chrono::Duration::hours(1) <= q.start || at >= q.end) {
+                        *v = 0.0;
+                    }
+                }
+                h
+            });
+            (d.start, hours)
+        })
+        .collect();
+
+    let mut out = vec![canvas(overview).width(Length::Fill).height(bars::BARS_HEIGHT).into(), ctx.row(title_row).spacing(6).align_y(Alignment::Center).into()];
+    if let Some(figures) = past_figures(ctx, &q, &days, &grid, unit) {
+        out.push(figures);
+    }
+    out.push(if hours {
+        canvas(Grid { days: grid, unit, p, lang: ctx.lang, clock: ctx.clock }).width(Length::Fill).height(bars::GRID_HEIGHT).into()
+    } else {
+        canvas(Bars { span: bars::Span::Days, bars: days, picked: None, ongoing, unit, p, lang: ctx.lang }).width(Length::Fill).height(bars::BARS_HEIGHT).into()
+    });
+    out.push(ctx.muted(s.past_note, 12.0).into());
+    out
+}
+
+/// What a past cycle or month used: in all, a day on average, its busiest day, and the hour
+/// of the day it used most in.
+fn past_figures<'a>(ctx: &Ctx<'a>, q: &Spent, days: &[Spent], grid: &[(chrono::DateTime<chrono::Utc>, Option<[f64; 24]>)], unit: Unit) -> Option<El<'a>> {
+    let p = ctx.p;
+    let s = ctx.s;
+    let figure = |label: &str, value: El<'a>, sub: String| -> El<'a> {
+        container(column![ctx.caps(label), value, ctx.muted(sub, 12.0)].spacing(3).align_x(ctx.start())).width(Length::FillPortion(1)).align_x(ctx.start()).into()
+    };
+    let amount = |v: f64| -> El<'a> { ctx.num(i18n::quantity(v, unit, ctx.lang), 22.0, Weight::ExtraBold, p.tx).into() };
+    let span = ((q.end.min(ctx.now) - q.start).num_minutes() as f64 / (24.0 * 60.0)).max(1.0 / 24.0);
+    let mut cells = vec![
+        figure(s.used_label, amount(q.used), match q.total {
+            Some(total) => i18n::share_of(q.used, total, unit, ctx.lang),
+            None => i18n::over_days(span, ctx.lang),
+        }),
+        figure(s.per_day, amount(q.used / span), i18n::over_days(span, ctx.lang)),
+    ];
+    if let Some(top) = days.iter().filter(|d| d.used > 0.0).max_by(|a, b| a.used.total_cmp(&b.used)) {
+        cells.push(figure(s.busiest_day, amount(top.used), i18n::day_label(top.start, ctx.lang)));
+    }
+    let mut by_hour = [0.0; 24];
+    for hours in grid.iter().filter_map(|(_, h)| h.as_ref()) {
+        for (sum, v) in by_hour.iter_mut().zip(hours) {
+            *sum += v;
+        }
+    }
+    if let Some((hour, _)) = by_hour.iter().enumerate().filter(|(_, v)| **v > 0.0).max_by(|a, b| a.1.total_cmp(b.1)) {
+        cells.push(figure(s.peak_hour, ctx.num(i18n::hour_range(hour as u32, ctx.clock, ctx.lang), 17.0, Weight::ExtraBold, p.tx).into(), s.peak_hour_sub.to_string()));
+    }
+    Some(ctx.row(cells).spacing(20).align_y(Alignment::Start).into())
 }
 
 /// Today, the averages, and when it runs out at this rate.

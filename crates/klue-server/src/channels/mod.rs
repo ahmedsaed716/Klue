@@ -196,10 +196,10 @@ pub fn all_lines(state: &State) -> Vec<Account> {
 /// that's the setting.
 pub fn shown_data(state: &State) -> AppData {
     let snap = state.engine.snapshot();
-    let mut consolidated = snap.consolidated;
+    let mut as_shown = snap.as_shown;
     let mut data = snap.data;
     for a in &mut data.accounts {
-        if let Some(shown) = consolidated.remove(&a.id) {
+        if let Some(shown) = as_shown.remove(&a.id) {
             *a = shown;
         }
     }

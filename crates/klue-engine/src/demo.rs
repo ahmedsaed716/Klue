@@ -90,7 +90,10 @@ fn build(l: Line) -> Account {
     let fetched_at = Utc::now() - chrono::Duration::minutes(2);
     let seed = l.number.bytes().map(u64::from).sum();
     match l.kept {
-        Kept::Cycle => history(&mut a, &bundles, sub, sub, fetched_at, true, seed),
+        Kept::Cycle => {
+            past(&mut a, &bundles, sub, seed);
+            history(&mut a, &bundles, sub, sub, fetched_at, true, seed);
+        }
         Kept::Hours(h) => history(&mut a, &bundles, sub, fetched_at - chrono::Duration::hours(h), fetched_at, false, seed),
         Kept::Nothing => {}
     }
@@ -202,6 +205,60 @@ fn history(a: &mut Account, bundles: &[Bundle], cycle: DateTime<Utc>, from: Date
         t += D::minutes(20 + (random() * 30.0) as i64);
     }
     a.history.record_all(refreshes.iter().map(|(t, b)| (*t, b.as_slice())));
+}
+
+/// A year of made-up statistics before the cycle under way: each month's package used
+/// most of the way, and what was added to it some of the way, more on some days than others
+/// and mostly in the evening.
+fn past(a: &mut Account, bundles: &[Bundle], sub: DateTime<Utc>, seed: u64) {
+    use chrono::{Duration as D, Months};
+    let mut state = seed.wrapping_mul(2_862_933_555_777_941_757).wrapping_add(3_037_000_493) | 1;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % 10_000) as f64 / 10_000.0
+    };
+    for b in bundles.iter().filter(|b| matches!(b.kind, BundleKind::Data | BundleKind::Flex | BundleKind::Minutes | BundleKind::Addon) && b.total > 0.0) {
+        let mut ledger = klue_core::stats::Ledger { seen: sub.timestamp(), ..Default::default() };
+        for k in (1..=13).rev() {
+            let (Some(start), Some(end)) = (sub.checked_sub_months(Months::new(k)), sub.checked_sub_months(Months::new(k - 1))) else { continue };
+            ledger.renewals.push((start.timestamp(), b.total));
+            let share = match b.kind {
+                BundleKind::Minutes => 0.2 + random() * 0.4,
+                BundleKind::Addon => 0.1 + random() * 0.6,
+                _ => 0.62 + random() * 0.36,
+            };
+            let hours = (end - start).num_hours().max(1);
+            let moods: Vec<f64> = (0..hours / 24 + 2).map(|_| 0.3 + random() * 1.4).collect();
+            let weight = |i: i64| {
+                let by_hour = match (start + D::hours(i)).with_timezone(&Local).hour() {
+                    1..=7 => 0.08,
+                    8..=11 => 0.5,
+                    12..=16 => 0.8,
+                    17..=22 => 1.5,
+                    _ => 1.0,
+                };
+                by_hour * moods[(i / 24) as usize]
+            };
+            // From the first whole hour, so nothing comes before the renewal.
+            let sum: f64 = (1..hours).map(weight).sum();
+            for i in 1..hours {
+                let t = (start + D::hours(i)).with_timezone(&Local);
+                let used = (b.total * share * weight(i) / sum * 1000.0).round() / 1000.0;
+                let day = ledger.days.entry(t.date_naive()).or_default();
+                day.used += used;
+                if let Some(h) = &mut day.hours {
+                    h[t.hour() as usize] += used;
+                }
+            }
+        }
+        ledger.renewals.push((sub.timestamp(), b.total));
+        for day in ledger.days.values_mut() {
+            day.used = (day.used * 1000.0).round() / 1000.0;
+        }
+        a.stats.bundles.insert(b.key.clone(), ledger);
+    }
 }
 
 /// Arabic names like the carriers give them: the package quota has the package's name,
@@ -504,4 +561,25 @@ pub async fn refresh(account: &Account) -> Result<Usage, FetchError> {
     let mut usage = account.usage.clone().ok_or(FetchError::Unsupported)?;
     usage.fetched_at = Utc::now();
     Ok(usage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_lines_have_a_year_of_statistics_that_runs_into_this_cycle() {
+        let data = data();
+        let phone = data.accounts.iter().find(|a| a.nickname.as_deref() == Some("My phone")).unwrap();
+        let main = &phone.usage.as_ref().unwrap().bundles[0];
+        let ledger = phone.stats.ledger(&main.key).unwrap();
+        let now = Utc::now();
+        let cycles = ledger.cycles(phone.usage.as_ref().unwrap().cycle_start(), now);
+        assert!(cycles.len() >= 13, "{}", cycles.len());
+        // Past cycles used most of the package; this one what the line shows.
+        assert!(cycles[..cycles.len() - 1].iter().skip(1).all(|c| c.used > main.total * 0.6 && c.used < main.total), "{cycles:?}");
+        let this = cycles.last().unwrap();
+        assert!((this.used - main.used()).abs() < main.total * 0.02, "{} vs {}", this.used, main.used());
+        assert!(ledger.months(now).len() >= 13);
+    }
 }

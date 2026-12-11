@@ -289,6 +289,32 @@ pub struct Strings {
     /// Notes under the graph.
     pub chart_dots: &'static str,
     pub chart_gaps: &'static str,
+    /// The usage section's views: this cycle as it goes, and past cycles or months.
+    pub usage_now: &'static str,
+    pub usage_cycles: &'static str,
+    pub usage_months: &'static str,
+    /// Captions of the past usage bars.
+    pub chart_per_cycle: &'static str,
+    pub chart_per_month: &'static str,
+    /// On the tooltip of a cycle or month that isn't picked.
+    pub pick_bar: &'static str,
+    /// The hour grid's legend, and a day only its total is kept for.
+    pub less: &'static str,
+    pub more: &'static str,
+    pub hours_not_kept: &'static str,
+    /// Figures for a past cycle or month.
+    pub used_label: &'static str,
+    pub busiest_day: &'static str,
+    pub peak_hour: &'static str,
+    pub peak_hour_sub: &'static str,
+    /// Stepping between cycles or months.
+    pub earlier: &'static str,
+    pub later: &'static str,
+    /// Before any past usage is saved.
+    pub nothing_saved_title: &'static str,
+    pub nothing_saved_body: &'static str,
+    /// Under the past usage.
+    pub past_note: &'static str,
 }
 
 pub static EN: Strings = Strings {
@@ -473,6 +499,24 @@ pub static EN: Strings = Strings {
     not_enough_samples: "Until then, the figures below are estimates from the refreshes so far.",
     chart_dots: "Each dot is a refresh. Hover over the graph for the exact time and amounts.",
     chart_gaps: "Dashed lines and fainter bars span long waits between refreshes; their usage is spread out evenly.",
+    usage_now: "This cycle",
+    usage_cycles: "Cycles",
+    usage_months: "Months",
+    chart_per_cycle: "Used per cycle",
+    chart_per_month: "Used per month",
+    pick_bar: "Click to see its days and hours",
+    less: "Less",
+    more: "More",
+    hours_not_kept: "Only the day’s total is kept this long",
+    used_label: "Used",
+    busiest_day: "Busiest day",
+    peak_hour: "Busiest hour",
+    peak_hour_sub: "Of the day, all told",
+    earlier: "Earlier",
+    later: "Later",
+    nothing_saved_title: "No past usage yet",
+    nothing_saved_body: "Klue keeps what every day and hour used, for good, and builds each cycle and month from it as refreshes come in.",
+    past_note: "A cycle starts when Klue sees the bundle renew or grow. Hours are kept for about 13 months, days for good.",
 };
 
 pub static AR: Strings = Strings {
@@ -658,6 +702,24 @@ pub static AR: Strings = Strings {
     not_enough_samples: "حتى ذلك الحين، الأرقام أدناه تقديرية من التحديثات حتى الآن.",
     chart_dots: "كل نقطة تحديث. مرّر المؤشر فوق الرسم لمعرفة الوقت والكميات بالضبط.",
     chart_gaps: "الخطوط المتقطعة والأعمدة الباهتة تغطي فترات انتظار طويلة بين التحديثات، واستخدامها موزّع بالتساوي.",
+    usage_now: "هذه الدورة",
+    usage_cycles: "الدورات",
+    usage_months: "الشهور",
+    chart_per_cycle: "الاستخدام في كل دورة",
+    chart_per_month: "الاستخدام في كل شهر",
+    pick_bar: "اضغط لترى أيامه وساعاته",
+    less: "أقل",
+    more: "أكثر",
+    hours_not_kept: "لا يُحفظ بعد هذه المدة إلا إجمالي اليوم",
+    used_label: "المستخدم",
+    busiest_day: "أكثر يوم استخدامًا",
+    peak_hour: "أكثر ساعة استخدامًا",
+    peak_hour_sub: "من ساعات اليوم إجمالًا",
+    earlier: "السابق",
+    later: "التالي",
+    nothing_saved_title: "لا يوجد استهلاك سابق بعد",
+    nothing_saved_body: "يحفظ Klue استهلاك كل يوم وكل ساعة بشكل دائم، ويبني منه كل دورة وكل شهر مع التحديثات.",
+    past_note: "تبدأ الدورة عندما يرى Klue الباقة تتجدد أو تزيد. تُحفظ الساعات لنحو 13 شهرًا، والأيام بشكل دائم.",
 };
 
 pub fn strings(lang: Lang) -> &'static Strings {
@@ -1431,6 +1493,55 @@ pub fn over_days(days: f64, lang: Lang) -> String {
     let (n, span) = if days >= 1.0 { (days.round() as i64, Span::Day) } else { ((days * 24.0).round().max(1.0) as i64, Span::Hour) };
     let c = count(n, span, lang);
     if is_ar(lang) { format!("على مدى {c}") } else { format!("Over {c}") }
+}
+
+/// "October 2026" / "أكتوبر 2026".
+pub fn month_label(dt: DateTime<Utc>, lang: Lang) -> String {
+    let d = dt.with_timezone(&Local);
+    let m = d.month0() as usize;
+    match lang {
+        Lang::En => format!("{} {}", MONTHS_EN[m], d.year()),
+        Lang::Ar => format!("{} {}", MONTHS_AR[m], d.year()),
+    }
+}
+
+/// Under a month on the time axis: "Oct", or "Oct 2026" / "أكتوبر 2026".
+pub fn month_axis(dt: DateTime<Utc>, with_year: bool, lang: Lang) -> String {
+    let d = dt.with_timezone(&Local);
+    let m = d.month0() as usize;
+    match (with_year, lang) {
+        (false, Lang::En) => MONTHS_EN[m][..3].to_string(),
+        (false, Lang::Ar) => MONTHS_AR[m].to_string(),
+        (true, Lang::En) => format!("{} {}", &MONTHS_EN[m][..3], d.year()),
+        (true, Lang::Ar) => format!("{} {}", MONTHS_AR[m], d.year()),
+    }
+}
+
+/// A cycle: "5 Oct – 5 Nov 2026", with both years when they differ.
+pub fn range_label(start: DateTime<Utc>, end: DateTime<Utc>, lang: Lang) -> String {
+    let (a, b) = (start.with_timezone(&Local), end.with_timezone(&Local));
+    let first = if a.year() == b.year() { axis_day(start, true, lang) } else { format!("{} {}", axis_day(start, true, lang), a.year()) };
+    format!("{first} – {} {}", axis_day(end, true, lang), b.year())
+}
+
+/// "92% of 140 GB" / "92% من 140 جيجا".
+pub fn share_of(used: f64, total: f64, unit: Unit, lang: Lang) -> String {
+    let pct = if total > 0.0 { (used / total * 100.0).round() as i64 } else { 0 };
+    let q = quantity(total, unit, lang);
+    if is_ar(lang) { format!("{pct}% من {q}") } else { format!("{pct}% of {q}") }
+}
+
+/// An hour of the day: "06:00", or "6 AM" / "6 ص".
+pub fn hour_name(hour: u32, clock: Clock, lang: Lang) -> String {
+    match clock {
+        Clock::H24 => format!("{hour:02}:00"),
+        Clock::H12 => format!("{} {}", hour12(hour), am_pm(hour, lang)),
+    }
+}
+
+/// "21:00–22:00", or "9 PM–10 PM".
+pub fn hour_range(hour: u32, clock: Clock, lang: Lang) -> String {
+    format!("{}–{}", hour_name(hour, clock, lang), hour_name((hour + 1) % 24, clock, lang))
 }
 
 /// "Runs out Thu 3 Dec".

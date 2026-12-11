@@ -127,6 +127,11 @@ pub enum Message {
     HeroStep(String, bool),
     /// Usage graph: days (`false`) or hours (`true`).
     UsageHours(bool),
+    /// The usage section's view: this cycle, past cycles or months.
+    UsageView(UsageView),
+    /// The cycle or month picked in the usage section, by its start; `None` for the latest
+    /// one over.
+    UsagePick(Option<chrono::DateTime<chrono::Utc>>),
     OpenModal(ModalKind),
     CloseModal,
     Modal(ui::modals::Msg),
@@ -196,6 +201,17 @@ impl UpdateState {
     }
 }
 
+/// What the usage section shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageView {
+    /// This cycle as it goes, from history.
+    Now,
+    /// A bar for each cycle, from the statistics, and one picked day by day.
+    Cycles,
+    /// The same by calendar month.
+    Months,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModalKind {
     /// The Add wizard, from the kind of line when the carrier is given.
@@ -239,6 +255,8 @@ pub struct App {
     pub hero: HashMap<String, String>,
     /// Prefer the hours view when it's available.
     pub usage_hours: bool,
+    pub usage_view: UsageView,
+    pub usage_pick: Option<chrono::DateTime<chrono::Utc>>,
     /// A carrier or tab being dragged to a new place.
     pub drag: Option<Drag>,
     pub modal: Modal,
@@ -320,6 +338,8 @@ impl App {
             selected: HashMap::new(),
             hero: HashMap::new(),
             usage_hours: false,
+            usage_view: UsageView::Now,
+            usage_pick: None,
             drag: None,
             modal: Modal::None,
             captcha: None,
@@ -684,6 +704,18 @@ impl App {
             }
             Message::UsageHours(hours) => {
                 self.usage_hours = hours;
+                Task::none()
+            }
+            Message::UsageView(view) => {
+                // Cycles and months are different stretches: start again from the latest.
+                if view != self.usage_view {
+                    self.usage_pick = None;
+                }
+                self.usage_view = view;
+                Task::none()
+            }
+            Message::UsagePick(start) => {
+                self.usage_pick = start;
                 Task::none()
             }
             Message::OpenModal(kind) => {

@@ -369,6 +369,9 @@ pub struct Account {
     /// Usage samples for the graphs.
     #[serde(default)]
     pub history: crate::history::History,
+    /// Usage by day and hour, and the renewals, kept after history lets them go.
+    #[serde(default, skip_serializing_if = "crate::stats::Stats::is_empty")]
+    pub stats: crate::stats::Stats,
 }
 
 impl Account {
@@ -392,6 +395,7 @@ impl Account {
             created_at: Utc::now(),
             main_bundle: None,
             history: Default::default(),
+            stats: Default::default(),
         }
     }
 
@@ -438,18 +442,19 @@ impl Account {
     }
 
     /// The line with related bundles consolidated ([`Usage::consolidated`]); a consolidated
-    /// bundle's history adds its parts' up. `None` when nothing joins anything.
+    /// bundle's history and statistics add its parts' up. `None` when nothing joins anything.
     pub fn consolidated(&self) -> Option<Account> {
         let raw = self.usage.as_ref()?;
         let usage = raw.consolidated()?;
         let mut out = self.clone();
         for b in usage.bundles.iter().filter(|b| !b.parts.is_empty()) {
-            let series: Vec<(&[crate::history::Sample], Unit)> = b
-                .parts
-                .iter()
-                .map(|p| (self.history.samples(&p.key), raw.bundles.iter().find(|r| r.key == p.key).map_or(b.unit, |r| r.unit)))
-                .collect();
+            let unit = |key: &str| raw.bundles.iter().find(|r| r.key == key).map_or(b.unit, |r| r.unit);
+            let series: Vec<(&[crate::history::Sample], Unit)> = b.parts.iter().map(|p| (self.history.samples(&p.key), unit(&p.key))).collect();
             out.history.bundles.insert(b.key.clone(), crate::history::sum(&series, b.unit));
+            let ledgers: Vec<(&crate::stats::Ledger, Unit)> = b.parts.iter().filter_map(|p| Some((self.stats.ledger(&p.key)?, unit(&p.key)))).collect();
+            if !ledgers.is_empty() {
+                out.stats.bundles.insert(b.key.clone(), crate::stats::Stats::sum(&ledgers, b.unit));
+            }
         }
         out.usage = Some(usage);
         Some(out)
@@ -471,6 +476,7 @@ impl Account {
         }
         keep_sizes(self.usage.as_ref(), &mut usage);
         self.history.record(usage.fetched_at, &usage.bundles);
+        self.stats.update(&self.history, usage.bundles.iter().map(|b| b.key.as_str()), usage.fetched_at, None);
         let main = usage.main_for(self.main_bundle.as_deref()).map(|m| m.key.clone());
         for b in &usage.bundles {
             if !self.alerts.bundles.contains_key(&b.key) {
@@ -481,6 +487,17 @@ impl Account {
         self.last_error = None;
         self.blocked_until = None;
         self.last_attempt = Some(Utc::now());
+    }
+
+    /// Takes in another copy's history and statistics of this line: days this copy hasn't
+    /// counted come from that one, and what its readings change is worked out again.
+    pub fn take_history(&mut self, history: &crate::history::History, stats: &crate::stats::Stats) {
+        self.history.merge(history);
+        self.stats.fill(stats);
+        let since = history.bundles.values().filter_map(|s| s.first()).map(|s| s.at).min();
+        let now = self.history.bundles.values().filter_map(|s| s.last()).map(|s| s.at).max().unwrap_or_else(Utc::now);
+        let keys: Vec<String> = self.history.bundles.keys().cloned().collect();
+        self.stats.update(&self.history, keys.iter().map(String::as_str), now, since);
     }
 
     /// Resets every alert to `defaults`; alerts already sent can fire again.
