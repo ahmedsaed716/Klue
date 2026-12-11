@@ -13,12 +13,12 @@ use chrono::{DateTime, Utc};
 use klue_core::store::{Clock, Lang, Secrets};
 use klue_engine::{
     Engine,
-    remote::{Health, Key},
+    remote::{Access, Health, Key},
 };
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, Device, Error};
-pub use worker::{Note, RUNTIME, Server, take_notes};
+pub use worker::{Note, RUNTIME, Server, Status, take_notes};
 
 const LINK_FILE: &str = "server.json";
 const QUEUE_FILE: &str = "server-queue.json";
@@ -52,6 +52,9 @@ pub struct Link {
     /// The last time the server answered.
     #[serde(default)]
     pub last_seen: Option<DateTime<Utc>>,
+    /// What this computer may do, when its key is a sub key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
 }
 
 impl Link {
@@ -174,28 +177,37 @@ pub async fn connect(engine: Arc<Engine>, c: Connect) -> Result<Connected, Error
             let engine = worker_engine;
             let client = Client::new(&c.address, &c.key.secret, &c.key.fingerprint, device(&dir));
             let health = client.health().await?;
+            let access = health.access.clone();
 
             // Kept as it is, so connecting can be undone exactly.
             let now = Utc::now();
             let backup_at = std::fs::copy(engine.data_file(), dir.join(BACKUP_FILE)).ok().map(|_| now);
 
-            let copy = engine.copy_out();
-            let copied = if copy.accounts.is_empty() && copy.groups.iter().all(|g| g.cards.is_empty()) { Default::default() } else { client.copy_in(&copy).await? };
+            // A sub key only shows the server's lines: this computer's own aren't sent, and
+            // come back when it switches back. The server's settings aren't its to see.
+            let (name, copied) = match &access {
+                Some(_) => (health.name.clone(), Default::default()),
+                None => {
+                    let copy = engine.copy_out();
+                    let copied = if copy.accounts.is_empty() && copy.groups.iter().all(|g| g.cards.is_empty()) { Default::default() } else { client.copy_in(&copy).await? };
 
-            let mut settings = client.settings().await?;
-            if !c.name.trim().is_empty() {
-                settings.name = c.name.trim().to_string();
-            }
-            // A new server speaks the language of the computer that set it up.
-            if health.lines == 0 {
-                settings.lang = c.lang;
-                settings.clock = c.clock;
-            }
-            let settings = client.put_settings(&settings).await?;
+                    let mut settings = client.settings().await?;
+                    if !c.name.trim().is_empty() {
+                        settings.name = c.name.trim().to_string();
+                    }
+                    // A new server speaks the language of the computer that set it up.
+                    if health.lines == 0 {
+                        settings.lang = c.lang;
+                        settings.clock = c.clock;
+                    }
+                    (client.put_settings(&settings).await?.name, copied)
+                }
+            };
 
             let sync = client.sync(None, 0).await?;
             engine.apply_sync(&sync);
-            if !c.keep_passwords {
+            let keep_passwords = c.keep_passwords && access.is_none();
+            if !keep_passwords && access.is_none() {
                 engine.forget_passwords();
             }
 
@@ -203,19 +215,20 @@ pub async fn connect(engine: Arc<Engine>, c: Connect) -> Result<Connected, Error
                 address: c.address.clone(),
                 fingerprint: c.key.fingerprint.clone(),
                 secret: None,
-                name: settings.name.clone(),
-                keep_passwords: c.keep_passwords,
+                name: name.clone(),
+                keep_passwords,
                 connected_at: now,
                 backup_at,
                 epoch: Some(sync.epoch.clone()),
                 rev: sync.rev,
                 last_seen: Some(now),
+                access,
             };
             if !Secrets::new().set_named(KEY_ENTRY, &c.key.secret) {
                 link.secret = Some(c.key.secret.clone());
             }
             link.save(&dir);
-            let connected = Connected { name: settings.name.clone(), added: copied.added, merged: copied.merged };
+            let connected = Connected { name, added: copied.added, merged: copied.merged };
             Ok::<_, Error>((link, client, connected))
         })
         .await
@@ -234,6 +247,9 @@ pub fn change_key(engine: &Arc<Engine>, key: &Key) -> Option<Arc<Server>> {
     old.stop();
     link.fingerprint = key.fingerprint.clone();
     link.secret = None;
+    // Another key may see other lines: everything comes afresh.
+    link.epoch = None;
+    link.rev = 0;
     if !Secrets::new().set_named(KEY_ENTRY, &key.secret) {
         link.secret = Some(key.secret.clone());
     }
@@ -256,10 +272,14 @@ pub async fn switch_back(engine: Arc<Engine>, back: Back, erase: bool) -> Result
         return Ok(());
     };
     let dir = engine.data_file().parent().map(Path::to_path_buf).unwrap_or_default();
+    // A sub key takes nothing with it, and erases nothing: the lines it showed go, and this
+    // computer's own come back.
+    let limited = server.access().is_some();
+    let (back, erase) = if limited { (Back::Restore, false) } else { (back, erase) };
     let client = server.client.clone();
     // Everything on the server, with the passwords: what's brought here, or the passwords
     // the set-aside data may be missing.
-    let copy = RUNTIME.spawn(async move { client.copy_out().await }).await.map_err(|e| Error::Unreachable(e.to_string()))?;
+    let copy = if limited { Err(Error::NotAllowed) } else { RUNTIME.spawn(async move { client.copy_out().await }).await.map_err(|e| Error::Unreachable(e.to_string()))? };
     let copy = match (back, copy) {
         (Back::BringHere, Err(e)) => return Err(e),
         (_, copy) => copy.ok(),
@@ -276,6 +296,8 @@ pub async fn switch_back(engine: Arc<Engine>, back: Back, erase: bool) -> Result
         Back::Restore => {
             if std::fs::copy(dir.join(BACKUP_FILE), engine.data_file()).is_ok() {
                 engine.reload();
+            } else if limited {
+                engine.forget_lines();
             }
             if let Some(copy) = &copy {
                 engine.take_passwords_from(copy);
@@ -316,6 +338,7 @@ mod tests {
             epoch: Some("e1".into()),
             rev: 42,
             last_seen: None,
+            access: Some(Access { key: "k".into(), name: "Mom".into(), refresh: false }),
         };
         link.save(&dir);
         assert_eq!(Link::load(&dir), Some(link));

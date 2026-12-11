@@ -266,6 +266,54 @@ pub struct Health {
     /// The machine's CPU and memory, when the server can read them.
     #[serde(default)]
     pub host: Option<Host>,
+    /// What this device may do, when it uses a sub key. A device with the server's own key
+    /// may do everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
+}
+
+/// A key that shows a device some of the server's lines and nothing else: no settings, no
+/// changes, and refreshes only when allowed. Made in the app by a device with the server's
+/// own key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubKey {
+    pub id: String,
+    /// What the server's owner calls it, "Mom".
+    pub name: String,
+    /// What its devices send, as the server's own key's secret is.
+    pub secret: String,
+    pub lines: Lines,
+    /// Whether its devices may ask for a refresh.
+    pub refresh: bool,
+    pub created_at: DateTime<Utc>,
+    /// Goes up with each change, so its devices take their lines afresh.
+    #[serde(default)]
+    pub generation: u64,
+}
+
+impl SubKey {
+    /// The key to paste into Klue on another device.
+    pub fn key(&self, fingerprint: &str, address: Option<&str>) -> Key {
+        Key { secret: self.secret.clone(), fingerprint: fingerprint.to_string(), address: address.map(String::from) }
+    }
+}
+
+/// A new sub key, or what one becomes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubKeyRequest {
+    pub name: String,
+    pub lines: Lines,
+    pub refresh: bool,
+}
+
+/// What a device with a sub key may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    /// The sub key's id and name.
+    pub key: String,
+    pub name: String,
+    /// Whether it may ask for a refresh.
+    pub refresh: bool,
 }
 
 /// The whole machine the server runs on, the VPS, as its container sees it.
@@ -336,6 +384,9 @@ pub struct Device {
     /// Has the app open and listening now.
     #[serde(default)]
     pub connected: bool,
+    /// The sub key it uses, by id; `None` for the server's own key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -632,6 +683,10 @@ pub struct Sent {
     pub ok: bool,
     pub error: Option<String>,
 }
+
+/// What the server says when a sub key asks for what only the server's own key may do.
+/// Apps before 0.8 show it as it is.
+pub const NOT_FOR_SUB_KEYS: &str = "this key only shows some lines: it can't change anything or see the server's settings";
 
 /// The server's answer when a request fails: what went wrong, for the app to word.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

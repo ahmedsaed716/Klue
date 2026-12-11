@@ -224,7 +224,8 @@ fn options<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, target: Target, lines: &'a Li
     ]).spacing(8);
     let mut items: Vec<El<'a>> = vec![summary.into()];
     if open {
-        items.push(lines_picker(ctx, target.clone(), lines));
+        let each = target.clone();
+        items.push(lines_picker(ctx, lines, wrap(Msg::Edit(Edit::AllLines(target.clone()))), move |id| wrap(Msg::Edit(Edit::Line(each.clone(), id)))));
     }
     items.push(
         ctx.row(vec![
@@ -239,12 +240,13 @@ fn options<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, target: Target, lines: &'a Li
     column(items).spacing(6).align_x(ctx.start()).into()
 }
 
-/// Every line, or the ones ticked.
-fn lines_picker<'a>(ctx: &Ctx<'a>, target: Target, lines: &'a Lines) -> El<'a> {
+/// Every line, or the ones ticked: `all` switches between the two, `one` ticks or unticks a
+/// line.
+pub(super) fn lines_picker<'a>(ctx: &Ctx<'a>, lines: &'a Lines, all: Message, one: impl Fn(String) -> Message) -> El<'a> {
     let p = ctx.p;
     let w = words(ctx.lang);
     let data = &ctx.app.snap.data;
-    let mut rows: Vec<El<'a>> = vec![switch(ctx, w.all_lines, lines.all(), wrap(Msg::Edit(Edit::AllLines(target.clone()))))];
+    let mut rows: Vec<El<'a>> = vec![switch(ctx, w.all_lines, lines.all(), all)];
     if !lines.all() {
         for account in data.carriers().into_iter().flat_map(|c| data.accounts_for(c)) {
             let on = lines.covers(&account.id);
@@ -257,7 +259,7 @@ fn lines_picker<'a>(ctx: &Ctx<'a>, target: Target, lines: &'a Lines) -> El<'a> {
                     .width(Length::Fill)
                     .padding([6, 4])
                     .style(theme::ghost(p.tx, p.sf, 8.0))
-                    .on_press(wrap(Msg::Edit(Edit::Line(target.clone(), account.id.clone()))))
+                    .on_press(one(account.id.clone()))
                     .into(),
             );
         }

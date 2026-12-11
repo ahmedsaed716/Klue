@@ -15,7 +15,7 @@ use klue_engine::{
     Op,
     remote::{
         APP_VERSION, CaptchaAnswer, Cleaned, Copied, Copy, DEVICE_ID, DEVICE_NAME, Event, Failure, Health, LogPage, OthersRequest, PORT, ProxySettings, ProxyTest, Reading, RefreshRequest, ReportPeriod,
-        SecretUpdate, Sent, ServerSettings, Sync, TelegramLink, VerifyRequest,
+        SecretUpdate, Sent, ServerSettings, SubKey, SubKeyRequest, Sync, TelegramLink, VerifyRequest,
     },
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -36,6 +36,8 @@ pub enum Error {
     WrongServer,
     /// The server didn't take the key.
     WrongKey,
+    /// The key is a sub key, and only the server's own key may do this.
+    NotAllowed,
     /// Signing in to the carrier failed, on the server.
     Fetch(FetchError),
     /// The server answered, but not as expected.
@@ -48,6 +50,7 @@ impl std::fmt::Display for Error {
             Error::Unreachable(e) => write!(f, "can't reach the server: {e}"),
             Error::WrongServer => write!(f, "the server's certificate isn't the key's"),
             Error::WrongKey => write!(f, "the server didn't take the key"),
+            Error::NotAllowed => write!(f, "this key can't do that"),
             Error::Fetch(e) => write!(f, "{e}"),
             Error::Server(e) => write!(f, "the server said: {e}"),
         }
@@ -138,6 +141,7 @@ impl Client {
         match response.status() {
             s if s.is_success() => Ok(response),
             StatusCode::UNAUTHORIZED => Err(Error::WrongKey),
+            StatusCode::FORBIDDEN => Err(Error::NotAllowed),
             StatusCode::UNPROCESSABLE_ENTITY => match response.json::<Failure>().await {
                 Ok(Failure::Fetch { detail }) => Err(Error::Fetch(detail)),
                 Ok(other) => Err(Error::Server(format!("{other:?}"))),
@@ -294,6 +298,25 @@ impl Client {
             Err(e) => return Err(e),
         };
         response.json().await.map(Some).map_err(|e| Error::Server(e.to_string()))
+    }
+
+    /// The sub keys, with their secrets.
+    pub async fn keys(&self) -> Result<Vec<SubKey>, Error> {
+        self.get("/v1/keys").await
+    }
+
+    pub async fn add_key(&self, request: &SubKeyRequest) -> Result<SubKey, Error> {
+        self.post("/v1/keys", request, None).await
+    }
+
+    pub async fn change_key(&self, id: &str, request: &SubKeyRequest) -> Result<SubKey, Error> {
+        let response = self.send(self.request(&self.http, Method::PUT, &format!("/v1/keys/{id}")).json(request)).await?;
+        response.json().await.map_err(|e| Error::Server(e.to_string()))
+    }
+
+    /// Revokes a sub key: its devices are refused from now on.
+    pub async fn remove_key(&self, id: &str) -> Result<(), Error> {
+        self.send(self.request(&self.http, Method::DELETE, &format!("/v1/keys/{id}"))).await.map(|_| ())
     }
 
     pub async fn telegram_link(&self) -> Result<TelegramLink, Error> {

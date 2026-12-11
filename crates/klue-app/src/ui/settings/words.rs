@@ -188,6 +188,42 @@ pub struct Words {
     pub save_report: &'static str,
     pub making_report: &'static str,
     pub check_every_server: &'static str,
+
+    // Sub keys
+    pub sub_keys: &'static str,
+    pub sub_keys_intro: &'static str,
+    pub new_sub_key: &'static str,
+    pub sub_key_for: &'static str,
+    pub sub_key_for_placeholder: &'static str,
+    pub sub_key_lines: &'static str,
+    pub may_refresh: &'static str,
+    pub may_refresh_hint: &'static str,
+    pub make_key: &'static str,
+    pub no_sub_keys: &'static str,
+    pub copy_key: &'static str,
+    pub edit: &'static str,
+    pub revoke: &'static str,
+    pub revoke_text: &'static str,
+    pub revoking: &'static str,
+    pub can_refresh: &'static str,
+    pub cant_refresh: &'static str,
+    pub not_used_yet: &'static str,
+    pub key_made: &'static str,
+    pub sub_keys_update: &'static str,
+    pub sub_keys_loading: &'static str,
+    pub pick_a_line: &'static str,
+    pub not_allowed: &'static str,
+    pub disconnect: &'static str,
+    pub disconnect_hint: &'static str,
+    pub disconnecting: &'static str,
+    pub sub_away: &'static str,
+    pub sub_wrong_key: &'static str,
+    pub sub_key_placeholder: &'static str,
+    pub given_key: &'static str,
+    pub this_key: &'static str,
+    pub key_refused: &'static str,
+    pub no_lines_shown: &'static str,
+    pub no_lines_shown_hint: &'static str,
 }
 
 pub static EN: Words = Words {
@@ -366,6 +402,41 @@ pub static EN: Words = Words {
     save_report: "Save a report",
     making_report: "Making the report…",
     check_every_server: "Klue Server checks your lines on this schedule, for every computer.",
+
+    sub_keys: "Sub keys",
+    sub_keys_intro: "Share some of your lines without sharing them all. A sub key shows its lines on another computer, and nothing else: it can't change them, add lines, or see the server's settings and other lines, and it refreshes only if you let it.",
+    new_sub_key: "New sub key",
+    sub_key_for: "Who it's for",
+    sub_key_for_placeholder: "Mom's laptop",
+    sub_key_lines: "Lines it shows",
+    may_refresh: "Can refresh its lines",
+    may_refresh_hint: "Its computers can ask the server to check these lines now. Without it, they see them as the server checks them.",
+    make_key: "Make the key",
+    no_sub_keys: "No sub keys yet.",
+    copy_key: "Copy key",
+    edit: "Edit",
+    revoke: "Revoke",
+    revoke_text: "Revoke this key? Its computers stop seeing these lines at once.",
+    revoking: "Revoking…",
+    can_refresh: "Can refresh",
+    cant_refresh: "Can't refresh",
+    not_used_yet: "Not used yet",
+    key_made: "Copy the key and paste it into Klue on their computer: Settings → Server.",
+    sub_keys_update: "Sub keys need Klue Server 0.8 or later. To update it, run this on the server:",
+    sub_keys_loading: "Loading the keys…",
+    pick_a_line: "Pick at least one line.",
+    not_allowed: "This key only shows some lines: it can't do that.",
+    disconnect: "Disconnect",
+    disconnect_hint: "This computer stops showing these lines, and its own come back as they were.",
+    disconnecting: "Disconnecting…",
+    sub_away: "Klue Server can't be reached right now. Klue shows what it last sent; if it stays away, ask whoever runs the server.",
+    sub_wrong_key: "The server didn't take this key: it may have been revoked or changed. Ask for a new one and enter it here.",
+    sub_key_placeholder: "Paste the new key",
+    given_key: "Were you given a key? Paste it under Key: the address comes with it.",
+    this_key: "This key",
+    key_refused: "Key refused",
+    no_lines_shown: "This key shows no lines yet",
+    no_lines_shown_hint: "Ask whoever made it to pick its lines.",
 };
 
 pub static AR: Words = Words {
@@ -544,6 +615,41 @@ pub static AR: Words = Words {
     save_report: "احفظ تقريرًا",
     making_report: "جارٍ إعداد التقرير…",
     check_every_server: "يتابع Klue Server خطوطك بهذا الجدول، لكل الأجهزة.",
+
+    sub_keys: "المفاتيح الفرعية",
+    sub_keys_intro: "شارك بعض خطوطك دون أن تشاركها كلها. يعرض المفتاح الفرعي خطوطه على جهاز آخر ولا شيء غيرها: لا يمكنه تغييرها أو إضافة خطوط أو رؤية إعدادات الخادم وخطوطه الأخرى، ولا يحدّثها إلا إذا سمحت له.",
+    new_sub_key: "مفتاح فرعي جديد",
+    sub_key_for: "لمن هذا المفتاح",
+    sub_key_for_placeholder: "مثل: جهاز أمي",
+    sub_key_lines: "الخطوط التي يعرضها",
+    may_refresh: "يمكنه تحديث خطوطه",
+    may_refresh_hint: "تطلب أجهزته من الخادم فحص هذه الخطوط الآن. وبدون ذلك تراها كما يفحصها الخادم في مواعيده.",
+    make_key: "أنشئ المفتاح",
+    no_sub_keys: "لا توجد مفاتيح فرعية بعد.",
+    copy_key: "انسخ المفتاح",
+    edit: "تعديل",
+    revoke: "إلغاء",
+    revoke_text: "إلغاء هذا المفتاح؟ تتوقف أجهزته عن رؤية هذه الخطوط فورًا.",
+    revoking: "جارٍ الإلغاء…",
+    can_refresh: "يمكنه التحديث",
+    cant_refresh: "لا يمكنه التحديث",
+    not_used_yet: "لم يُستخدم بعد",
+    key_made: "انسخ المفتاح والصقه في Klue على جهازه: الإعدادات ← الخادم.",
+    sub_keys_update: "تحتاج المفاتيح الفرعية إلى Klue Server 0.8 أو أحدث. لتحديثه، شغّل هذا على الخادم:",
+    sub_keys_loading: "جارٍ تحميل المفاتيح…",
+    pick_a_line: "اختر خطًا واحدًا على الأقل.",
+    not_allowed: "هذا المفتاح يعرض بعض الخطوط فقط، ولا يمكنه فعل ذلك.",
+    disconnect: "افصل",
+    disconnect_hint: "يتوقف هذا الجهاز عن عرض هذه الخطوط، وتعود خطوطه كما كانت.",
+    disconnecting: "جارٍ الفصل…",
+    sub_away: "يتعذر الوصول إلى Klue Server الآن. يعرض Klue آخر ما وصله منه؛ وإن طال الأمر فاسأل من يدير الخادم.",
+    sub_wrong_key: "لم يقبل الخادم هذا المفتاح: ربما أُلغي أو تغيّر. اطلب مفتاحًا جديدًا وأدخله هنا.",
+    sub_key_placeholder: "الصق المفتاح الجديد",
+    given_key: "هل أعطاك أحدهم مفتاحًا؟ الصقه في خانة المفتاح، وسيأتي العنوان معه.",
+    this_key: "هذا المفتاح",
+    key_refused: "رُفض المفتاح",
+    no_lines_shown: "لا يعرض هذا المفتاح أي خط بعد",
+    no_lines_shown_hint: "اطلب ممن أنشأه أن يختار خطوطه.",
 };
 
 pub fn words(lang: Lang) -> &'static Words {
@@ -564,6 +670,86 @@ pub fn cloud_tip(name: &str, lang: Lang) -> String {
     } else {
         format!("You set up Klue Server on {name}. All refreshes happen over there, and only the final data is pulled to this device.")
     }
+}
+
+/// The title bar's tooltip while connected with a sub key.
+pub fn cloud_tip_sub(name: &str, lang: Lang) -> String {
+    if ar(lang) {
+        format!("متصل بـ Klue Server على {name} بمفتاح فرعي: ترى الخطوط التي يشاركها معك، كما يفحصها.")
+    } else {
+        format!("Connected to Klue Server on {name} with a sub key: you see the lines it shares with you, as it checks them.")
+    }
+}
+
+/// What a computer with a sub key can do, in Settings → Server.
+pub fn limited(key: &str, lines: usize, refresh: bool, lang: Lang) -> String {
+    let what = match (ar(lang), lines) {
+        (true, 0) => "لا يعرض أي خط من خطوط الخادم بعد".to_string(),
+        (true, 1) => "يعرض خطًا واحدًا من خطوط الخادم".to_string(),
+        (true, n) => format!("يعرض {n} من خطوط الخادم"),
+        (false, 0) => "it shows none of the server's lines yet".to_string(),
+        (false, 1) => "it shows one of the server's lines".to_string(),
+        (false, n) => format!("it shows {n} of the server's lines"),
+    };
+    match (ar(lang), refresh) {
+        (true, true) => format!("يستخدم هذا الجهاز المفتاح الفرعي «{key}»: {what}، ولا يمكنه تغييرها أو رؤية إعدادات الخادم. ويمكنه تحديثها متى شئت."),
+        (true, false) => format!("يستخدم هذا الجهاز المفتاح الفرعي «{key}»: {what}، ولا يمكنه تغييرها أو رؤية إعدادات الخادم. وتتحدث كما يفحصها الخادم في مواعيده."),
+        (false, true) => format!("This computer uses the sub key “{key}”: {what}, and can't change them or see the server's settings. It can refresh them whenever you like."),
+        (false, false) => format!("This computer uses the sub key “{key}”: {what}, and can't change them or see the server's settings. They refresh as the server checks them."),
+    }
+}
+
+/// On the way to connecting with a sub key.
+pub fn sub_key_found(key: &str, lines: usize, lang: Lang) -> String {
+    match (ar(lang), lines) {
+        (true, 0) => format!("هذا مفتاح فرعي، «{key}»، ولا يعرض أي خط بعد."),
+        (true, 1) => format!("هذا مفتاح فرعي، «{key}». يعرض خطًا واحدًا من خطوط الخادم، ولا شيء غيره."),
+        (true, n) => format!("هذا مفتاح فرعي، «{key}». يعرض {n} من خطوط الخادم، ولا شيء غيرها."),
+        (false, 0) => format!("This is a sub key, “{key}”, and it shows no lines yet."),
+        (false, 1) => format!("This is a sub key, “{key}”. It shows one of the server's lines, and nothing else."),
+        (false, n) => format!("This is a sub key, “{key}”. It shows {n} of the server's lines, and nothing else."),
+    }
+}
+
+/// What happens to this computer's own lines when it connects with a sub key.
+pub fn sets_aside(lines: usize, lang: Lang) -> String {
+    match (ar(lang), lines) {
+        (true, 0) => "لا يُرسل شيء من هذا الجهاز إلى الخادم.".into(),
+        (true, 1) => "لا يُرسل خط هذا الجهاز إلى الخادم: يُحفظ جانبًا كما هو، ويعود عند الفصل.".into(),
+        (true, n) => format!("لا تُرسل خطوط هذا الجهاز ({n}) إلى الخادم: تُحفظ جانبًا كما هي، وتعود عند الفصل."),
+        (false, 0) => "Nothing on this computer is sent to the server.".into(),
+        (false, 1) => "This computer's line isn't sent to the server: it's set aside as it is, and comes back when you disconnect.".into(),
+        (false, n) => format!("This computer's {n} lines aren't sent to the server: they're set aside as they are, and come back when you disconnect."),
+    }
+}
+
+/// After connecting with a sub key.
+pub fn connected_sub(lang: Lang) -> &'static str {
+    if ar(lang) { "يعرض هذا الجهاز خطوط المفتاح الآن، كما يفحصها الخادم." } else { "This computer shows the key's lines now, as the server checks them." }
+}
+
+/// A sub key's lines: "Every line", "3 lines".
+pub fn key_lines(all: bool, n: usize, lang: Lang) -> String {
+    match (ar(lang), all, n) {
+        (true, true, _) => "كل الخطوط، والجديدة أيضًا".into(),
+        (false, true, _) => "Every line, new ones too".into(),
+        (true, false, 0) => "لا خطوط".into(),
+        (false, false, 0) => "No lines".into(),
+        (true, false, 1) => "خط واحد".into(),
+        (false, false, 1) => "1 line".into(),
+        (true, false, n) => format!("{n} خطوط"),
+        (false, false, n) => format!("{n} lines"),
+    }
+}
+
+/// Which computers use a sub key.
+pub fn used_on(names: &str, lang: Lang) -> String {
+    if ar(lang) { format!("على: {names}") } else { format!("On {names}") }
+}
+
+/// A device that uses a sub key, in the list of devices.
+pub fn with_sub_key(name: &str, lang: Lang) -> String {
+    if ar(lang) { format!("مفتاح فرعي: {name}") } else { format!("Sub key: {name}") }
 }
 
 /// The title bar while the server can't be reached: "Offline · showing 10:42".
@@ -815,6 +1001,7 @@ pub fn error(e: &crate::server::Error, lang: Lang) -> String {
         Error::Unreachable(_) => w.unreachable.to_string(),
         Error::WrongServer => w.wrong_server.to_string(),
         Error::WrongKey => w.wrong_key.to_string(),
+        Error::NotAllowed => w.not_allowed.to_string(),
         Error::Fetch(e) => crate::i18n::error_title(e, lang).to_string(),
         Error::Server(detail) => server_said(detail, lang),
     }

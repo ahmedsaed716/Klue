@@ -21,14 +21,15 @@ pub fn view(app: &App) -> El<'_> {
     let data = &app.snap.data;
     let refreshing = app.snap.refreshing_all;
 
-    let head = ctx
-        .row(vec![
-            super::logo(16.0),
-            ctx.bold("Klue", 15.0).into(),
-            container(ctx.muted(i18n::synced(data.last_sync(), ctx.now, ctx.lang), 12.0)).width(Length::Fill).align_x(ctx.start()).into(),
-            ctx.tool(Icon::Refresh, s.refresh_all, (!refreshing).then_some(Message::RefreshAll), refreshing),
-        ])
-        .spacing(10);
+    let mut head = vec![
+        super::logo(16.0),
+        ctx.bold("Klue", 15.0).into(),
+        container(ctx.muted(i18n::synced(data.last_sync(), ctx.now, ctx.lang), 12.0)).width(Length::Fill).align_x(ctx.start()).into(),
+    ];
+    if ctx.may_refresh() {
+        head.push(ctx.tool(Icon::Refresh, s.refresh_all, (!refreshing).then_some(Message::RefreshAll), refreshing));
+    }
+    let head = ctx.row(head).spacing(10);
 
     // Carriers and their numbers in the order the user put them, like the main window.
     let rows: Vec<El<'_>> = data

@@ -86,13 +86,16 @@ fn header<'a>(ctx: &Ctx<'a>, account: &'a Account, refreshing: bool) -> El<'a> {
     name.extend(ctx.caution(account, 24.0));
     let who = column![ctx.kicker(&kicker), ctx.row(name).spacing(10).align_y(Alignment::Center), reg].spacing(4).align_x(ctx.start());
     let id = account.id.clone();
-    let tools = ctx
-        .row(vec![
-            ctx.tool(Icon::Refresh, s.refresh, (!refreshing).then(|| Message::Refresh(id.clone())), refreshing),
-            ctx.tool(Icon::Pencil, s.rename, Some(Message::OpenModal(ModalKind::Rename(id.clone()))), false),
-            ctx.tool(Icon::Bell, s.alerts, Some(Message::OpenModal(ModalKind::Alerts(id.clone()))), false),
-        ])
-        .spacing(8);
+    // A sub key's computer changes nothing, and refreshes only when its key allows it.
+    let mut tools: Vec<El<'a>> = Vec::new();
+    if ctx.may_refresh() {
+        tools.push(ctx.tool(Icon::Refresh, s.refresh, (!refreshing).then(|| Message::Refresh(id.clone())), refreshing));
+    }
+    if ctx.may_change() {
+        tools.push(ctx.tool(Icon::Pencil, s.rename, Some(Message::OpenModal(ModalKind::Rename(id.clone()))), false));
+        tools.push(ctx.tool(Icon::Bell, s.alerts, Some(Message::OpenModal(ModalKind::Alerts(id.clone()))), false));
+    }
+    let tools = ctx.row(tools).spacing(8);
     container(ctx.row(vec![container(who).width(Length::Fill).align_x(ctx.start()).into(), tools.into()]).align_y(Alignment::End).spacing(24))
         .padding(super::pad4(0.0, 0.0, 18.0, 0.0))
         .into()
@@ -142,8 +145,10 @@ fn bundle_nav<'a>(ctx: &Ctx<'a>, account: &'a Account, shown: &'a Bundle, is_mai
     };
     let star = if is_main {
         ctx.tip(small(Icon::StarFilled, p.ac, None), s.main_quota)
-    } else {
+    } else if ctx.may_change() {
         ctx.tip(small(Icon::Star, p.mu, Some(Message::SetMain(account.id.clone(), Some(shown.key.clone())))), s.make_main)
+    } else {
+        small(Icon::Star, p.dv, None).into()
     };
     // Arrows follow the bundle order, mirrored in Arabic.
     let (back, ahead) = if ctx.rtl() { (Icon::ChevronRight, Icon::ChevronLeft) } else { (Icon::ChevronLeft, Icon::ChevronRight) };
@@ -221,7 +226,9 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
             }
             if picked {
                 push(&mut line, ctx.text(s.main_picked, 13.0, Weight::Semibold, p.ac_tx).into());
-                line.push(ctx.link(s.main_default, Message::SetMain(account.id.clone(), None)).into());
+                if ctx.may_change() {
+                    line.push(ctx.link(s.main_default, Message::SetMain(account.id.clone(), None)).into());
+                }
             }
         }
         if !line.is_empty() {
@@ -289,7 +296,7 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
         };
         quota_foot = column![
             hline(p.dvs, 1.0),
-            foot(ctx, ctx.icon(Icon::Bell, 16.0, p.tx), alert_text, Message::OpenModal(ModalKind::Alerts(account.id.clone()))),
+            foot(ctx, ctx.icon(Icon::Bell, 16.0, p.tx), alert_text, ctx.may_change().then(|| Message::OpenModal(ModalKind::Alerts(account.id.clone())))),
         ]
         .into();
     }
@@ -333,10 +340,13 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
     ]
     .spacing(6)
     .align_x(ctx.start());
-    let renew_foot = column![
-        hline(p.dvs, 1.0),
-        foot(ctx, ctx.toggle(reminder.enabled, Message::Modal(super::modals::Msg::ToggleReminder(id.clone()))), remind_text, Message::OpenModal(ModalKind::Alerts(id))),
-    ];
+    // The reminder is the line's, so a sub key's computer only shows it.
+    let switch = if ctx.may_change() {
+        ctx.toggle(reminder.enabled, Message::Modal(super::modals::Msg::ToggleReminder(id.clone())))
+    } else {
+        ctx.icon(Icon::Clock, 16.0, if reminder.enabled { p.tx } else { p.mu })
+    };
+    let renew_foot = column![hline(p.dvs, 1.0), foot(ctx, switch, remind_text, ctx.may_change().then(|| Message::OpenModal(ModalKind::Alerts(id))))];
 
     // Bodies and footers in separate rows so the footers line up. A Fill spacer won't do: in
     // Arabic the renewal column comes first and would get no height.
@@ -383,14 +393,13 @@ fn parts_legend<'a>(ctx: &Ctx<'a>, b: &Bundle, fill: Color, renews: Option<chron
     column(rows).spacing(5).into()
 }
 
-/// The row under a card: icon or switch, text, and a "Change" link.
-fn foot<'a>(ctx: &Ctx<'a>, lead: El<'a>, text: String, change: Message) -> El<'a> {
-    container(
-        ctx.row(vec![lead, container(ctx.body(text, 13.5)).width(Length::Fill).align_x(ctx.start()).into(), ctx.link(ctx.s.change, change).into()])
-            .spacing(10),
-    )
-    .padding(super::pad4(10.0, 0.0, 0.0, 0.0))
-    .into()
+/// The row under a card: icon or switch, text, and a "Change" link when this computer may.
+fn foot<'a>(ctx: &Ctx<'a>, lead: El<'a>, text: String, change: Option<Message>) -> El<'a> {
+    let mut row = vec![lead, container(ctx.body(text, 13.5)).width(Length::Fill).align_x(ctx.start()).into()];
+    if let Some(change) = change {
+        row.push(ctx.link(ctx.s.change, change).into());
+    }
+    container(ctx.row(row).spacing(10)).padding(super::pad4(10.0, 0.0, 0.0, 0.0)).into()
 }
 
 /// Balance and what the carrier says about the line.
@@ -747,15 +756,19 @@ fn bundles<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a> 
                 container(ctx.num(format!("{pct:.1}%"), 12.5, Weight::Normal, p.tx)).width(46).align_x(ctx.end()).into(),
             ])
             .spacing(10);
-        let make_main = ctx.tip(
-            iced::widget::button(container(ctx.icon(Icon::Star, 15.0, p.mu)).center(Length::Fill))
-                .width(30)
-                .height(30)
-                .padding(0)
-                .style(theme::ghost(p.mu, p.sf, 8.0))
-                .on_press(Message::SetMain(account.id.clone(), Some(bundle.key.clone()))),
-            s.make_main,
-        );
+        let make_main: El<'a> = if ctx.may_change() {
+            ctx.tip(
+                iced::widget::button(container(ctx.icon(Icon::Star, 15.0, p.mu)).center(Length::Fill))
+                    .width(30)
+                    .height(30)
+                    .padding(0)
+                    .style(theme::ghost(p.mu, p.sf, 8.0))
+                    .on_press(Message::SetMain(account.id.clone(), Some(bundle.key.clone()))),
+                s.make_main,
+            )
+        } else {
+            Space::new().width(30).into()
+        };
         let cells: Vec<El<'a>> = vec![
             container(name).width(cols[0]).align_x(ctx.start()).into(),
             container(ctx.num(format!("{} {unit}", format::amount(bundle.remaining, bundle.unit)), 13.5, Weight::ExtraBold, if frozen { p.mu } else if low { p.danger } else { p.tx }))

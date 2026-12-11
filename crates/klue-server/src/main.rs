@@ -16,6 +16,7 @@ mod channels;
 mod devices;
 mod host;
 mod identity;
+mod keys;
 mod logs;
 mod state;
 mod storage;

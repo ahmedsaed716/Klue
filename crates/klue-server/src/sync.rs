@@ -12,9 +12,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use klue_core::{
     history::History,
     stats::Stats,
-    store::{Account, AppData},
+    store::{Account, AppData, Card, Group},
 };
-use klue_engine::remote::{SharedSettings, Sync};
+use klue_engine::remote::{SharedSettings, SubKey, Sync};
 
 /// How many history changes to remember per line, and removed lines overall.
 const KEEP: usize = 256;
@@ -222,6 +222,53 @@ impl Tracker {
     }
 }
 
+/// The epoch a sub key's devices hold: the server's, the key's and its generation, so a key
+/// that changed, or another key, means its devices take their lines afresh.
+pub fn sub_epoch(epoch: &str, key: &SubKey) -> String {
+    format!("{epoch}.{}.{}", key.id, key.generation)
+}
+
+/// The server's epoch in what a sub key's device holds, if it's from this key as it is now.
+pub fn server_epoch<'a>(held: &'a str, key: &SubKey) -> Option<&'a str> {
+    let (rest, generation) = held.rsplit_once('.')?;
+    let (epoch, id) = rest.rsplit_once('.')?;
+    (id == key.id && generation.parse::<u64>().ok() == Some(key.generation)).then_some(epoch)
+}
+
+/// What a sub key's devices get of `sync`: its lines alone, and the Home tabs with only
+/// their cards. Lines removed are passed on whoever had them: their ids say nothing.
+pub fn limited(mut sync: Sync, key: &SubKey, data: &AppData) -> Sync {
+    let covers = |id: &str| key.lines.covers(id);
+    sync.epoch = sub_epoch(&sync.epoch, key);
+    sync.accounts.retain(|a| covers(&a.id));
+    sync.history_full.retain(|id| covers(id));
+    sync.refreshing.retain(|id| covers(id));
+    if let Some(order) = &mut sync.order {
+        order.retain(|id| covers(id));
+    }
+    // Lines that came or went change the tabs as well when they're made up here.
+    if sync.full || sync.groups.is_some() || sync.order.is_some() {
+        sync.groups = Some(tabs(key, data));
+    }
+    sync
+}
+
+/// The Home tabs as a sub key's devices see them: the server's, with only the key's cards,
+/// and none left empty. When none is left, one tab with each of the key's lines.
+fn tabs(key: &SubKey, data: &AppData) -> Vec<Group> {
+    let mut groups: Vec<Group> = data
+        .groups
+        .iter()
+        .map(|g| Group { cards: g.cards.iter().filter(|c| key.lines.covers(&c.line)).cloned().collect(), ..g.clone() })
+        .filter(|g| !g.cards.is_empty())
+        .collect();
+    if groups.is_empty() {
+        let cards: Vec<Card> = key.lines.pick(&data.accounts).into_iter().map(|a| Card::main(&a.id)).collect();
+        groups.push(Group { id: Group::FIRST.into(), name: None, cards });
+    }
+    groups
+}
+
 /// A line without its history and statistics. Every field is named, so a new one isn't
 /// forgotten.
 fn bare(a: &Account) -> Account {
@@ -338,5 +385,60 @@ mod tests {
         // Another start of the server, or an unknown revision, means a full sync.
         assert!(t.since(&server, Some("other"), first.rev).full);
         assert!(t.since(&server, Some(t.epoch()), t.rev() + 5).full);
+    }
+
+    #[test]
+    fn a_sub_keys_devices_get_its_lines_alone_and_start_over_when_it_changes() {
+        use klue_engine::remote::Lines;
+        let mut server = klue_engine::demo::data();
+        let mut t = Tracker::new();
+        t.observe(&server);
+        let (mine, other) = (server.accounts[0].id.clone(), server.accounts[1].id.clone());
+        let mut key = SubKey { id: "k".into(), name: "Mom".into(), secret: "s".repeat(32), lines: Lines(Some(vec![mine.clone()])), refresh: false, created_at: Utc::now(), generation: 1 };
+
+        // A full sync: one line, and the tabs with its cards alone.
+        let first = limited(t.since(&server, None, 0), &key, &server);
+        assert!(first.full);
+        assert_eq!(first.epoch, format!("{}.k.1", t.epoch()));
+        assert_eq!(first.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [mine.as_str()]);
+        assert_eq!(first.history_full.len(), 1);
+        assert_eq!(first.order.as_deref(), Some(&[mine.clone()][..]));
+        let groups = first.groups.clone().unwrap();
+        assert!(!groups.is_empty() && groups.iter().all(|g| !g.cards.is_empty() && g.cards.iter().all(|c| c.line == mine)));
+        let mut device = AppData::default();
+        first.apply_to(&mut device);
+        assert_eq!(device.accounts.len(), 1);
+
+        // The epoch it holds is the server's while the key stays as it is. Another key's, or
+        // the server's own, is from elsewhere.
+        assert_eq!(server_epoch(&first.epoch, &key), Some(t.epoch()));
+        assert_eq!(server_epoch(t.epoch(), &key), None);
+        let other_key = SubKey { id: "j".into(), ..key.clone() };
+        assert_eq!(server_epoch(&first.epoch, &other_key), None);
+
+        // A change to another line: nothing of it comes, a change to its own does.
+        server.accounts[1].nickname = Some("Work".into());
+        assert!(t.observe(&server));
+        let delta = limited(t.since(&server, server_epoch(&first.epoch, &key), first.rev), &key, &server);
+        assert!(!delta.full && delta.accounts.is_empty());
+        server.accounts[0].nickname = Some("Mine".into());
+        assert!(t.observe(&server));
+        let delta = limited(t.since(&server, server_epoch(&first.epoch, &key), first.rev), &key, &server);
+        assert_eq!(delta.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [mine.as_str()]);
+        delta.apply_to(&mut device);
+        assert_eq!(device.accounts[0].nickname.as_deref(), Some("Mine"));
+
+        // The key changes: what its devices hold is from before, so they start over.
+        key.lines = Lines(Some(vec![mine.clone(), other.clone()]));
+        key.generation += 1;
+        assert_eq!(server_epoch(&first.epoch, &key), None);
+        let again = limited(t.since(&server, server_epoch(&first.epoch, &key), delta.rev), &key, &server);
+        assert!(again.full && again.accounts.len() == 2);
+
+        // With no tab holding its lines, it gets one with each of them.
+        server.groups = vec![Group { id: "g".into(), name: Some("Work".into()), cards: vec![Card::main(&server.accounts[2].id)] }];
+        let tabs = tabs(&key, &server);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].cards.iter().map(|c| c.line.as_str()).collect::<Vec<_>>(), [mine.as_str(), other.as_str()]);
     }
 }

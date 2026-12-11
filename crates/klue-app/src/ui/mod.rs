@@ -45,6 +45,10 @@ pub struct Ctx<'a> {
     pub clock: Clock,
     pub s: &'static Strings,
     pub now: DateTime<Utc>,
+    /// With a sub key, whether this computer may refresh now: its key allows it and the
+    /// server answers, as a sub key's lines refresh nowhere else. `None` with the server's own
+    /// key, or without a server.
+    sub_key: Option<bool>,
 }
 
 impl<'a> Ctx<'a> {
@@ -57,7 +61,18 @@ impl<'a> Ctx<'a> {
             clock: settings.clock,
             s: i18n::strings(settings.lang),
             now: app.now,
+            sub_key: crate::server::current().and_then(|s| s.access().map(|a| a.refresh && s.is_online())),
         }
+    }
+
+    /// Whether the lines are this computer's to change: not with a sub key.
+    pub fn may_change(&self) -> bool {
+        self.sub_key.is_none()
+    }
+
+    /// Whether this computer may ask for a refresh: not with a sub key that doesn't allow it.
+    pub fn may_refresh(&self) -> bool {
+        self.sub_key.is_none_or(|refresh| refresh)
     }
 
     pub fn rtl(&self) -> bool {

@@ -57,6 +57,11 @@ pub enum Op {
 impl Op {
     /// Whether it changes what the password store's index lists: the numbers, their names,
     /// their order and whether they're archived.
+    /// How this computer shows things, which a computer with a sub key keeps to itself.
+    pub fn personal(&self) -> bool {
+        matches!(self, Op::SetVat { .. } | Op::SetConsolidate { .. })
+    }
+
     pub fn touches_index(&self) -> bool {
         matches!(self, Op::Rename { .. } | Op::SetArchived { .. } | Op::RemoveAccount { .. } | Op::MoveAccount { .. })
     }

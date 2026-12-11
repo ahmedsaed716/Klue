@@ -39,3 +39,7 @@ uuid.workspace = true
 wreq = { version = "6.0.0-rc.31", features = ["json", "multipart"] }
 hmac = "0.12"
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "pool", "tokio1-rustls-tls"] }
+
+[dev-dependencies]
+# Requests straight to the router, in the API's tests.
+tower = { version = "0.5", features = ["util"] }

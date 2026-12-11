@@ -133,6 +133,7 @@ pub enum Icon {
     Monitor,
     Globe,
     Activity,
+    Key,
 }
 
 const fn source(icon: Icon) -> &'static str {
@@ -185,10 +186,11 @@ const fn source(icon: Icon) -> &'static str {
         Icon::Globe => r##"<svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>"##,
         Icon::Activity => r##"<svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>"##,
         Icon::Clock => r##"<svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>"##,
+        Icon::Key => r##"<svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/></svg>"##,
     }
 }
 
-const ALL: [Icon; 48] = [
+const ALL: [Icon; 49] = [
     Icon::Refresh,
     Icon::Pencil,
     Icon::Bell,
@@ -237,11 +239,13 @@ const ALL: [Icon; 48] = [
     Icon::Monitor,
     Icon::Globe,
     Icon::Activity,
+    Icon::Key,
 ];
 
 static HANDLES: LazyLock<Vec<(Icon, svg::Handle)>> =
     LazyLock::new(|| ALL.iter().map(|&i| (i, svg::Handle::from_memory(source(i).as_bytes()))).collect());
 
+/// One made once, or made now for an icon left out of `ALL`.
 pub fn icon(icon: Icon) -> svg::Handle {
-    HANDLES.iter().find(|(i, _)| *i == icon).map(|(_, h)| h.clone()).expect("every icon has a handle")
+    HANDLES.iter().find(|(i, _)| *i == icon).map(|(_, h)| h.clone()).unwrap_or_else(|| svg::Handle::from_memory(source(icon).as_bytes()))
 }

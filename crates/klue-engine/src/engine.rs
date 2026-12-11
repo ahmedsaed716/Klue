@@ -27,7 +27,7 @@ use crate::{
     demo,
     ops::{self, Op},
     passwords::PasswordStore,
-    remote::{self, Copied, Copy, OthersRequest, Reading, SharedSettings, VerifyRequest},
+    remote::{self, Access, Copied, Copy, OthersRequest, Reading, SharedSettings, VerifyRequest},
 };
 
 /// Klue Server, as the engine sees it once one is connected: the lines live there, and
@@ -49,6 +49,11 @@ pub trait Remote: Send + Sync {
     fn refreshed_here(&self, id: &str);
     fn verify(&self, request: VerifyRequest) -> BoxFuture<'_, Result<Usage, FetchError>>;
     fn others(&self, request: OthersRequest) -> BoxFuture<'_, Vec<(LineType, Usage)>>;
+    /// What this device may do when its key is a sub key; `None` with the server's own key,
+    /// which may do everything.
+    fn access(&self) -> Option<Access> {
+        None
+    }
 }
 
 /// What a window renders from.
@@ -225,8 +230,14 @@ impl Engine {
         result
     }
 
-    /// Applies a change to the lines, Home tabs or shared settings.
+    /// Applies a change to the lines, Home tabs or shared settings. With a sub key nothing
+    /// changes on the server: only how this computer shows things, which stays here.
     pub fn apply(&self, op: Op) {
+        let limited = self.access().is_some();
+        if limited && !op.personal() {
+            tracing::debug!("a sub key can't change the server's lines or settings");
+            return;
+        }
         if let Op::RemoveAccount { id } = &op {
             let account = self.data.lock().expect("data lock").account(id).cloned();
             if !self.demo
@@ -239,7 +250,7 @@ impl Engine {
         if op.touches_index() {
             self.save_vault_index();
         }
-        if let Some(remote) = self.remote() {
+        if let Some(remote) = self.remote().filter(|_| !limited) {
             remote.ops(vec![op]);
         }
     }
@@ -256,9 +267,31 @@ impl Engine {
         self.remote.read().ok().and_then(|r| r.clone())
     }
 
-    /// Takes in what changed on the server. This computer's own settings stay.
+    /// What this computer may do when it follows a server with a sub key: see the key's
+    /// lines, and refresh them if it's allowed to, but change nothing there.
+    pub fn access(&self) -> Option<Access> {
+        self.remote().and_then(|r| r.access())
+    }
+
+    /// Whether refreshing is this computer's to ask for: not when its sub key doesn't allow it.
+    pub fn may_refresh(&self) -> bool {
+        self.access().is_none_or(|a| a.refresh)
+    }
+
+    /// Takes in what changed on the server. This computer's own settings stay, and with a sub
+    /// key so does how it shows amounts and related bundles.
     pub fn apply_sync(&self, sync: &remote::Sync) {
-        self.update(|d| sync.apply_to(d));
+        let mine = self.access().map(|_| {
+            let s = self.settings();
+            (s.vat_included, s.consolidate)
+        });
+        self.update(|d| {
+            sync.apply_to(d);
+            if let Some((vat, consolidate)) = mine {
+                d.settings.vat_included = vat;
+                d.settings.consolidate = consolidate;
+            }
+        });
         if !self.demo {
             let accounts = self.data.lock().expect("data lock").accounts.clone();
             self.passwords.save_index(&accounts);
@@ -437,6 +470,10 @@ impl Engine {
         nickname: Option<String>,
         usage: Usage,
     ) -> Result<String, FetchError> {
+        // A sub key adds nothing to the server.
+        if self.access().is_some() {
+            return Err(FetchError::Unsupported);
+        }
         let sign_in = format::normalize(number, carrier.sign_in_line(line))?;
         let own = carriers::line_number(carrier, line, &sign_in, &usage)?;
         let mut account = Account::new(carrier, line, own.clone());
@@ -487,6 +524,9 @@ impl Engine {
     /// number already here gets the file's history; a new one is added as it was, archived
     /// or not. Returns their ids.
     pub fn import(&self, lines: Vec<(transfer::Line, Option<String>)>) -> Vec<String> {
+        if self.access().is_some() {
+            return Vec::new();
+        }
         let mut added = Vec::new();
         let ids = self.update(|d| {
             let mut ids = Vec::new();
@@ -630,6 +670,16 @@ impl Engine {
         });
     }
 
+    /// Forgets the lines and Home tabs a sub key showed. Passwords stay: those lines' were
+    /// never on this computer, and its own lines may share them.
+    pub fn forget_lines(&self) {
+        self.update(|d| {
+            d.accounts.clear();
+            d.groups.clear();
+        });
+        self.save_vault_index();
+    }
+
     /// Removes every line, password and Home tab.
     pub fn erase(&self) {
         let accounts: Vec<Account> = self.data.lock().expect("data lock").accounts.clone();
@@ -700,6 +750,9 @@ impl Engine {
     /// `interactive` refreshes (the Refresh button) may ask a person for a captcha;
     /// background ones don't.
     pub async fn refresh(&self, id: &str, interactive: bool) {
+        if !self.may_refresh() {
+            return;
+        }
         let remote = self.remote();
         if let Some(remote) = &remote
             && remote.refresh(Some(vec![id.to_string()]))
@@ -708,8 +761,9 @@ impl Engine {
         }
         let Some(account) = self.data.lock().expect("data lock").account(id).cloned() else { return };
         // The server is away: refresh here if this computer has the password, and tell the
-        // server once it's back. Without one, the line waits for the server.
-        if remote.is_some() && !self.has_password(&account) {
+        // server once it's back. Without one, the line waits for the server, as it always
+        // does with a sub key.
+        if remote.as_ref().is_some_and(|r| r.access().is_some() || !self.has_password(&account)) {
             return;
         }
         if !account.carrier.supports_line(account.line) || account.archived {
@@ -788,6 +842,9 @@ impl Engine {
     /// Refreshes every number in turn. Numbers already refreshing are skipped, and a second
     /// Refresh all while one runs does nothing.
     pub async fn refresh_all(&self) {
+        if !self.may_refresh() {
+            return;
+        }
         if self.remote().is_some_and(|r| r.refresh(None)) {
             return;
         }
@@ -894,6 +951,7 @@ mod tests {
         copies: Mutex<Vec<Copy>>,
         refreshes: Mutex<Vec<Option<Vec<String>>>>,
         here: Mutex<Vec<String>>,
+        access: Mutex<Option<Access>>,
     }
 
     impl Remote for Server {
@@ -925,6 +983,60 @@ mod tests {
         fn others(&self, _: OthersRequest) -> BoxFuture<'_, Vec<(LineType, Usage)>> {
             Box::pin(async { Vec::new() })
         }
+        fn access(&self) -> Option<Access> {
+            self.access.lock().unwrap().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn with_a_sub_key_nothing_changes_on_the_server_and_refreshes_wait_for_leave() {
+        let dir = std::env::temp_dir().join(format!("klue-engine-test-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::new(Store::open(&dir).unwrap(), Box::<Memory>::default(), true, "test");
+        let server = Arc::new(Server::default());
+        server.online.store(true, Ordering::Relaxed);
+        *server.access.lock().unwrap() = Some(Access { key: "k".into(), name: "Mom".into(), refresh: false });
+        engine.set_remote(Some(server.clone()));
+        let id = engine.snapshot().data.accounts[0].id.clone();
+        let before = engine.snapshot().data;
+
+        // Changes to the lines go nowhere, here or there.
+        engine.apply(Op::Rename { id: id.clone(), nickname: "Router".into() });
+        engine.apply(Op::RemoveAccount { id: id.clone() });
+        assert_eq!(engine.snapshot().data.accounts, before.accounts);
+        assert!(server.ops.lock().unwrap().is_empty());
+        assert!(engine.add_account(Carrier::We, LineType::Landline, "0223456789", "x", None, before.accounts[0].usage.clone().unwrap()).is_err());
+        assert!(engine.import(Vec::new()).is_empty() && server.copies.lock().unwrap().is_empty());
+
+        // How amounts and related bundles show is this computer's, and stays through a sync.
+        engine.apply(Op::SetVat { included: !before.settings.vat_included });
+        engine.apply(Op::SetConsolidate { on: !before.settings.consolidate });
+        assert!(server.ops.lock().unwrap().is_empty());
+        let sync = remote::Sync {
+            epoch: "e.1".into(),
+            rev: 2,
+            full: false,
+            settings: Some(SharedSettings::of(&before.settings)),
+            groups: None,
+            order: None,
+            accounts: Vec::new(),
+            history_full: Default::default(),
+            removed: Vec::new(),
+            refreshing: Default::default(),
+            refreshing_all: false,
+        };
+        engine.apply_sync(&sync);
+        let after = engine.settings();
+        assert_eq!((after.vat_included, after.consolidate), (!before.settings.vat_included, !before.settings.consolidate));
+
+        // Refreshing is only asked for when the key allows it.
+        engine.refresh(&id, true).await;
+        engine.refresh_all().await;
+        assert!(server.refreshes.lock().unwrap().is_empty());
+        *server.access.lock().unwrap() = Some(Access { key: "k".into(), name: "Mom".into(), refresh: true });
+        engine.refresh(&id, true).await;
+        assert_eq!(*server.refreshes.lock().unwrap(), vec![Some(vec![id.clone()])]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

@@ -618,6 +618,8 @@ impl App {
                 self.drag = Some(Drag { over: item.clone(), item });
                 Task::none()
             }
+            // A sub key's computer can't reorder anything, so its drags stay clicks.
+            Message::DragOver(_) if self.shared.access().is_some() => Task::none(),
             Message::DragOver(over) => {
                 if let Some(drag) = &mut self.drag
                     && matches!(
@@ -675,7 +677,7 @@ impl App {
                 self.shared.update(|d| d.settings.lang = lang);
                 Task::none()
             }
-            Message::Refresh(_) | Message::RefreshAll if self.disclaimer_due() => Task::none(),
+            Message::Refresh(_) | Message::RefreshAll if self.disclaimer_due() || !self.shared.may_refresh() => Task::none(),
             Message::Refresh(id) => {
                 let shared = self.shared.clone();
                 Task::perform(async move { shared.refresh(&id, true).await }, |_| Message::Refreshed)
@@ -685,7 +687,9 @@ impl App {
                 Task::perform(async move { shared.refresh_all().await }, |_| Message::Refreshed)
             }
             Message::SetMain(id, key) => {
-                self.shared.set_main_bundle(&id, key);
+                if self.shared.access().is_none() {
+                    self.shared.set_main_bundle(&id, key);
+                }
                 Task::none()
             }
             Message::HeroStep(id, forward) => {
@@ -718,6 +722,10 @@ impl App {
                 self.usage_pick = start;
                 Task::none()
             }
+            // What a sub key's computer can't change has no dialog there.
+            Message::OpenModal(
+                ModalKind::Add(_) | ModalKind::Rename(_) | ModalKind::Alerts(_) | ModalKind::Archived | ModalKind::Export(_) | ModalKind::Group(_) | ModalKind::GroupLines(_),
+            ) if self.shared.access().is_some() => Task::none(),
             Message::OpenModal(kind) => {
                 let first = match kind {
                     ModalKind::Rename(_) => Some(ui::modals::RENAME_INPUT),
