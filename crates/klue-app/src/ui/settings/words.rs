@@ -222,6 +222,10 @@ pub struct Words {
     pub given_key: &'static str,
     pub this_key: &'static str,
     pub key_refused: &'static str,
+    pub no_internet: &'static str,
+    pub offline_here: &'static str,
+    pub offline_here_help: &'static str,
+    pub server_no_internet: &'static str,
     pub no_lines_shown: &'static str,
     pub no_lines_shown_hint: &'static str,
 }
@@ -435,6 +439,10 @@ pub static EN: Words = Words {
     given_key: "Were you given a key? Paste it under Key: the address comes with it.",
     this_key: "This key",
     key_refused: "Key refused",
+    no_internet: "No internet",
+    offline_here: "This computer isn't connected to the internet.",
+    offline_here_help: "The server isn't to blame: Klue connects again by itself once the internet is back.",
+    server_no_internet: "Klue Server isn't connected to the internet: its refreshes wait until it's back",
     no_lines_shown: "This key shows no lines yet",
     no_lines_shown_hint: "Ask whoever made it to pick its lines.",
 };
@@ -648,6 +656,10 @@ pub static AR: Words = Words {
     given_key: "هل أعطاك أحدهم مفتاحًا؟ الصقه في خانة المفتاح، وسيأتي العنوان معه.",
     this_key: "هذا المفتاح",
     key_refused: "رُفض المفتاح",
+    no_internet: "لا يوجد إنترنت",
+    offline_here: "هذا الجهاز غير متصل بالإنترنت.",
+    offline_here_help: "العيب ليس في الخادم: سيتصل Klue من جديد تلقائيًا عند عودة الإنترنت.",
+    server_no_internet: "Klue Server غير متصل بالإنترنت: تنتظر تحديثاته حتى يعود",
     no_lines_shown: "لا يعرض هذا المفتاح أي خط بعد",
     no_lines_shown_hint: "اطلب ممن أنشأه أن يختار خطوطه.",
 };
@@ -753,18 +765,67 @@ pub fn with_sub_key(name: &str, lang: Lang) -> String {
 }
 
 /// The title bar while the server can't be reached: "Offline · showing 10:42".
-pub fn offline_showing(time: &str, lang: Lang) -> String {
-    if ar(lang) { format!("غير متصل · بيانات {time}") } else { format!("Offline · showing {time}") }
+/// The title bar while the server doesn't answer, and why, with when what's shown is from.
+pub fn away_showing(problem: Option<&crate::server::Error>, time: Option<&str>, lang: Lang) -> String {
+    use crate::server::Error;
+    let why = match (ar(lang), problem) {
+        (true, Some(Error::Offline)) => "لا يوجد إنترنت",
+        (false, Some(Error::Offline)) => "No internet",
+        (true, Some(Error::WrongKey)) => "رُفض المفتاح",
+        (false, Some(Error::WrongKey)) => "Key refused",
+        (true, _) => "الخادم غير متاح",
+        (false, _) => "Server offline",
+    };
+    showing(why, time, lang)
 }
 
-pub fn offline_tip(name: &str, pending: usize, lang: Lang) -> String {
-    let waiting = match (ar(lang), pending) {
+/// The title bar without a server, while this computer has no internet.
+pub fn no_internet_showing(time: Option<&str>, lang: Lang) -> String {
+    showing(if ar(lang) { "لا يوجد إنترنت" } else { "No internet" }, time, lang)
+}
+
+/// "No internet · showing 19:23", or only the first part when nothing was read yet.
+fn showing(why: &str, time: Option<&str>, lang: Lang) -> String {
+    match (ar(lang), time) {
+        (true, Some(time)) => format!("{why} · بيانات {time}"),
+        (false, Some(time)) => format!("{why} · showing {time}"),
+        (_, None) => why.to_string(),
+    }
+}
+
+/// Its tooltip: `server` names the server it follows, if any.
+pub fn no_internet_tip(server: Option<&str>, pending: usize, lang: Lang) -> String {
+    let waiting = waiting(pending, lang);
+    match (ar(lang), server) {
+        (true, Some(name)) => format!("هذا الجهاز غير متصل بالإنترنت، لذا لا يصل إلى Klue Server على {name}. يعرض Klue آخر ما وصله، ويلحق بما فاته عند عودة الإنترنت.{waiting}"),
+        (false, Some(name)) => format!("This computer isn't connected to the internet, so it can't reach Klue Server on {name}. Klue shows what it last sent, and catches up once the internet is back.{waiting}"),
+        (true, None) => "هذا الجهاز غير متصل بالإنترنت. يعرض Klue آخر ما قرأه، ويحدّث الخطوط عند عودة الإنترنت.".into(),
+        (false, None) => "This computer isn't connected to the internet. Klue shows what it last read, and refreshes once the internet is back.".into(),
+    }
+}
+
+/// The title bar's tooltip when the server turned the key down.
+pub fn key_refused_tip(name: &str, lang: Lang) -> String {
+    if ar(lang) {
+        format!("رفض Klue Server على {name} مفتاح هذا الجهاز. أدخل مفتاحًا جديدًا من الإعدادات ← الخادم.")
+    } else {
+        format!("Klue Server on {name} turned this computer's key down. Enter a new one in Settings → Server.")
+    }
+}
+
+/// Changes made here that wait for the server, as a sentence to add on.
+fn waiting(pending: usize, lang: Lang) -> String {
+    match (ar(lang), pending) {
         (_, 0) => String::new(),
         (true, 1) => " تغيير واحد أجريته هنا ينتظر عودته.".into(),
         (true, n) => format!(" {n} تغييرات أجريتها هنا تنتظر عودته."),
         (false, 1) => " One change made here is waiting for it.".into(),
         (false, n) => format!(" {n} changes made here are waiting for it."),
-    };
+    }
+}
+
+pub fn offline_tip(name: &str, pending: usize, lang: Lang) -> String {
+    let waiting = waiting(pending, lang);
     if ar(lang) {
         format!("يتعذر الوصول إلى Klue Server على {name} الآن. يعرض Klue آخر ما وصله منه.{waiting}")
     } else {
@@ -999,6 +1060,7 @@ pub fn error(e: &crate::server::Error, lang: Lang) -> String {
     let w = words(lang);
     match e {
         Error::Unreachable(_) => w.unreachable.to_string(),
+        Error::Offline => w.offline_here.to_string(),
         Error::WrongServer => w.wrong_server.to_string(),
         Error::WrongKey => w.wrong_key.to_string(),
         Error::NotAllowed => w.not_allowed.to_string(),

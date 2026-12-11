@@ -32,6 +32,8 @@ use sha2::{Digest, Sha256};
 pub enum Error {
     /// Nothing answered at the address, or the connection broke.
     Unreachable(String),
+    /// This computer isn't connected to the internet: nothing could have answered.
+    Offline,
     /// Something answered, but with another certificate than the key's.
     WrongServer,
     /// The server didn't take the key.
@@ -48,6 +50,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Unreachable(e) => write!(f, "can't reach the server: {e}"),
+            Error::Offline => write!(f, "this computer isn't connected to the internet"),
             Error::WrongServer => write!(f, "the server's certificate isn't the key's"),
             Error::WrongKey => write!(f, "the server didn't take the key"),
             Error::NotAllowed => write!(f, "this key can't do that"),
@@ -137,7 +140,10 @@ impl Client {
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, Error> {
-        let response = request.send().await.map_err(|e| self.unreachable(e))?;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => return Err(self.unreachable(e).await),
+        };
         match response.status() {
             s if s.is_success() => Ok(response),
             StatusCode::UNAUTHORIZED => Err(Error::WrongKey),
@@ -157,8 +163,9 @@ impl Client {
         }
     }
 
-    /// A failed connection: another certificate than the key's, or no answer at all.
-    fn unreachable(&self, e: reqwest::Error) -> Error {
+    /// A failed connection: another certificate than the key's, no internet here, or no
+    /// answer at all.
+    async fn unreachable(&self, e: reqwest::Error) -> Error {
         let seen = self.pinned.seen.lock().ok().and_then(|s| s.clone());
         if seen.is_some_and(|seen| seen != self.pinned.fingerprint) {
             return Error::WrongServer;
@@ -169,7 +176,7 @@ impl Client {
             detail = inner.to_string();
             source = inner.source();
         }
-        Error::Unreachable(detail)
+        here_or_there(Error::Unreachable(detail)).await
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -193,7 +200,10 @@ impl Client {
 
     /// Whether the address answers with the key's certificate, before the key is tried.
     pub async fn ping(&self) -> Result<(), Error> {
-        let response = self.http.get(format!("{}/v1/ping", self.base)).send().await.map_err(|e| self.unreachable(e))?;
+        let response = match self.http.get(format!("{}/v1/ping", self.base)).send().await {
+            Ok(response) => response,
+            Err(e) => return Err(self.unreachable(e).await),
+        };
         if response.status().is_success() { Ok(()) } else { Err(Error::Server(response.status().to_string())) }
     }
 
@@ -360,6 +370,15 @@ impl Client {
     }
 }
 
+/// A server that can't be reached, as [`Error::Offline`] when it's this computer that reaches
+/// nothing: the server isn't to blame then.
+pub async fn here_or_there(error: Error) -> Error {
+    match error {
+        Error::Unreachable(_) if !klue_core::net::internet().await => Error::Offline,
+        error => error,
+    }
+}
+
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
@@ -418,6 +437,14 @@ impl ServerCertVerifier for Pinned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_a_server_that_doesnt_answer_is_looked_into() {
+        // What the server said is its own; nothing is looked for.
+        for error in [Error::WrongKey, Error::WrongServer, Error::NotAllowed, Error::Offline, Error::Server("busy".into())] {
+            assert_eq!(here_or_there(error.clone()).await, error);
+        }
+    }
 
     #[test]
     fn addresses_get_the_port_and_lose_the_rest() {

@@ -21,6 +21,11 @@ pub struct ProxyConfig {
 
 static PROXY: RwLock<Option<ProxyConfig>> = RwLock::new(None);
 
+/// Whether some carriers' requests go through a proxy.
+pub(crate) fn proxied() -> bool {
+    PROXY.read().is_ok_and(|p| p.is_some())
+}
+
 /// Sends the chosen carriers' requests through `proxy` from now on, or none.
 pub fn set_proxy(proxy: Option<ProxyConfig>) {
     if let Ok(mut current) = PROXY.write() {

@@ -179,6 +179,7 @@ async fn health(Axum(state): Shared, Extension(caller): Extension<Caller>) -> Js
             storage: None,
             host: None,
             access: Some(Access { key: key.id, name: key.name, refresh: key.refresh }),
+            offline: snap.offline,
         });
     }
     let failing: Vec<String> = snap.data.accounts.iter().filter(|a| !a.archived && a.last_error.is_some()).map(|a| a.id.clone()).collect();
@@ -208,6 +209,7 @@ async fn health(Axum(state): Shared, Extension(caller): Extension<Caller>) -> Js
         storage: Some(crate::storage::usage(&state)),
         host: crate::host::now(),
         access: None,
+        offline: snap.offline,
     })
 }
 

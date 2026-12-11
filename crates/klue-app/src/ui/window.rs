@@ -10,6 +10,7 @@ use iced::{
     window::Direction,
 };
 use iced::alignment::Vertical;
+use chrono::{DateTime, Utc};
 use klue_core::{Carrier, format, store::Account};
 
 use super::{Ctx, El, dashboard, empty, hline, home, modals, tile, vline};
@@ -129,17 +130,36 @@ fn server_status<'a>(ctx: &Ctx<'a>, server: &crate::server::Server, synced: Stri
         return (ctx.tip_long(label(Icon::Cloud, words::connecting_to(&name, ctx.lang), p.chm), tip), refresh_all);
     }
     let shown = link.last_seen.or_else(|| ctx.app.snap.data.last_sync());
-    let when = shown.map_or_else(|| ctx.s.not_synced.to_string(), |t| i18n::clock(t, ctx.clock, ctx.lang));
-    let text = label(Icon::CloudOff, words::offline_showing(&when, ctx.lang), p.chm);
-    if !ctx.may_change() {
-        return (ctx.tip_long(text, words::offline_tip(&name, 0, ctx.lang)), Space::new().into());
+    let when = shown.map(|t| i18n::clock(t, ctx.clock, ctx.lang));
+    // Whose fault it is: this computer's connection, the key, or the server.
+    let offline_here = matches!(status.problem, Some(crate::server::Error::Offline));
+    let text = label(if offline_here { Icon::WifiOff } else { Icon::CloudOff }, words::away_showing(status.problem.as_ref(), when.as_deref(), ctx.lang), p.chm);
+    // A sub key's changes are never sent, so none wait.
+    let pending = if ctx.may_change() { server.pending() } else { 0 };
+    let tip = match status.problem {
+        Some(crate::server::Error::Offline) => words::no_internet_tip(Some(&name), pending, ctx.lang),
+        Some(crate::server::Error::WrongKey) => words::key_refused_tip(&name, ctx.lang),
+        _ => words::offline_tip(&name, pending, ctx.lang),
+    };
+    // Without internet nothing can be refreshed here either.
+    if !ctx.may_change() || offline_here {
+        return (ctx.tip_long(text, tip), Space::new().into());
     }
     let all = ctx.app.snap.refreshing_all;
     let here = button(ctx.text(w.refresh_here, 12.0, Weight::Semibold, if all { p.chm } else { p.cht }))
         .padding([4, 10])
         .style(theme::chrome_button(p))
         .on_press_maybe((!all && !ctx.app.snap.data.accounts.is_empty()).then_some(Message::RefreshAll));
-    (ctx.tip_long(text, words::offline_tip(&name, server.pending(), ctx.lang)), ctx.tip(here, w.refresh_here_tip))
+    (ctx.tip_long(text, tip), ctx.tip(here, w.refresh_here_tip))
+}
+
+/// The title bar without a server while this computer has no internet. Refresh all stays, to
+/// try again by hand.
+fn no_internet<'a>(ctx: &Ctx<'a>, last: Option<DateTime<Utc>>) -> El<'a> {
+    let p = ctx.p;
+    let when = last.map(|t| i18n::clock(t, ctx.clock, ctx.lang));
+    let text = ctx.row(vec![ctx.icon(Icon::WifiOff, 15.0, p.chm), ctx.text(super::settings::words::no_internet_showing(when.as_deref(), ctx.lang), 12.0, Weight::Normal, p.chm).into()]).spacing(6).align_y(Alignment::Center);
+    ctx.tip_long(container(text).padding([4, 6]), super::settings::words::no_internet_tip(None, 0, ctx.lang))
 }
 
 fn titlebar<'a>(ctx: &Ctx<'a>) -> El<'a> {
@@ -168,6 +188,7 @@ fn titlebar<'a>(ctx: &Ctx<'a>) -> El<'a> {
     );
 
     let (synced, refresh_all) = match crate::server::current() {
+        None if ctx.app.snap.offline && !syncing => (no_internet(ctx, last), refresh_all),
         None => (ctx.text(synced, 12.0, Weight::Normal, p.chm).into(), refresh_all),
         Some(server) => server_status(ctx, &server, synced, refresh_all),
     };

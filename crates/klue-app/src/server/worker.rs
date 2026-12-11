@@ -412,7 +412,10 @@ impl Remote for Server {
         Box::pin(async move {
             match RUNTIME.spawn(async move { client.verify(&request).await }).await {
                 Ok(Ok(usage)) => Ok(usage),
+                // The server has no internet, which isn't this computer's to fix.
+                Ok(Err(Error::Fetch(e))) if e.is_no_internet() => Err(FetchError::server_no_internet()),
                 Ok(Err(Error::Fetch(e))) => Err(e),
+                Ok(Err(Error::Offline)) => Err(FetchError::no_internet()),
                 Ok(Err(e)) => Err(FetchError::Network(e.to_string())),
                 Err(e) => Err(FetchError::Network(e.to_string())),
             }
@@ -446,17 +449,34 @@ async fn run(server: Arc<Server>, engine: Arc<Engine>) {
         if reached {
             wait = Duration::from_secs(2);
         }
+        // A connection that broke may have broken here.
+        let result = super::client::here_or_there(result).await;
+        let offline = matches!(result, Error::Offline);
         tracing::info!("Klue Server: {result}");
         server.set_online(false, Some(result));
+        engine.set_offline(offline);
         engine.touch();
+        // Without internet, back as soon as it is. The usual tries go on all the same, in
+        // case a network that blocks the probes has a way out after all.
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
+            _ = internet_back(), if offline => {}
             _ = server.retry.notified() => {}
             _ = stop.changed() => break,
         }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
     tracing::info!("stopped following Klue Server");
+}
+
+/// Looks for the internet every few seconds, until it's there.
+async fn internet_back() {
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if klue_core::net::internet().await {
+            return;
+        }
+    }
 }
 
 /// Puts the server's own log in the debug console, every two seconds while connected.
@@ -522,6 +542,7 @@ async fn session_inner(server: &Server, engine: &Engine, reached: &mut bool) -> 
     let events = client.events().await?;
     *reached = true;
     server.set_online(true, None);
+    engine.set_offline(false);
     // Counted as connected now that the stream is open.
     if let Ok(health) = client.health().await {
         server.set_health(health);

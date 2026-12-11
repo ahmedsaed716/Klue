@@ -270,6 +270,10 @@ pub struct Health {
     /// may do everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<Access>,
+    /// The server found no internet: its refreshes wait until it's back. A field rather than
+    /// a [`Problem`], which older apps couldn't read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
 }
 
 /// A key that shows a device some of the server's lines and nothing else: no settings, no

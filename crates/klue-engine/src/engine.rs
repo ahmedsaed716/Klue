@@ -66,6 +66,8 @@ pub struct Snapshot {
     pub refreshing: BTreeSet<String>,
     /// A Refresh all is running (its refreshes are also in `refreshing`).
     pub refreshing_all: bool,
+    /// This computer found no internet: what's shown is from before, and refreshes wait.
+    pub offline: bool,
     pub demo: bool,
 }
 
@@ -142,6 +144,10 @@ pub struct Engine {
     data: Mutex<AppData>,
     refreshing: Mutex<BTreeSet<String>>,
     refreshing_all: AtomicBool,
+    /// No internet here, the last time it was looked for. See [`Snapshot::offline`].
+    offline: AtomicBool,
+    /// Lines whose refresh found no internet: they go first once it's back.
+    waiting: Mutex<BTreeSet<String>>,
     revision: watch::Sender<u64>,
     ocr: Option<Arc<dyn CaptchaSolver>>,
     prompt: Arc<dyn CaptchaSolver>,
@@ -183,6 +189,8 @@ impl Engine {
             data: Mutex::new(data),
             refreshing: Mutex::new(BTreeSet::new()),
             refreshing_all: AtomicBool::new(false),
+            offline: AtomicBool::new(false),
+            waiting: Mutex::new(BTreeSet::new()),
             revision: watch::channel(0).0,
             ocr: if demo { None } else { default_solver() },
             prompt: Arc::new(PromptSolver { tx }),
@@ -202,8 +210,35 @@ impl Engine {
             data,
             refreshing: self.refreshing.lock().expect("refreshing lock").clone(),
             refreshing_all: self.refreshing_all.load(Ordering::Relaxed),
+            offline: self.offline.load(Ordering::Relaxed),
             demo: self.demo,
         }
+    }
+
+    /// Notes whether this computer has internet: found missing by a refresh, or by the
+    /// server's connection, and back once either gets through.
+    pub fn set_offline(&self, offline: bool) {
+        if self.offline.swap(offline, Ordering::Relaxed) != offline {
+            if offline {
+                tracing::info!("no internet: refreshes wait until it's back");
+            } else {
+                tracing::info!("the internet is back");
+            }
+            self.bump();
+        }
+    }
+
+    /// Whether the internet is still missing, when it was. Looked for again each time, so
+    /// the background refreshes start again as soon as it's back.
+    async fn still_offline(&self) -> bool {
+        if !self.offline.load(Ordering::Relaxed) {
+            return false;
+        }
+        let back = klue_core::net::internet().await;
+        if back {
+            self.set_offline(false);
+        }
+        !back
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -427,7 +462,13 @@ impl Engine {
         let usage = if self.demo {
             demo::verify(carrier, line, &sign_in, password).await?
         } else {
-            carriers::fetch(carrier, line, &sign_in, None, password, &self.context(true)).await?
+            let fetched = carriers::fetch(carrier, line, &sign_in, None, password, &self.context(true)).await;
+            // No internet here: say that, not that the carrier couldn't be reached.
+            if matches!(fetched, Err(FetchError::Network(_))) && !klue_core::net::internet().await {
+                self.set_offline(true);
+                return Err(FetchError::no_internet());
+            }
+            fetched?
         };
         let own = carriers::line_number(carrier, line, &sign_in, &usage)?;
         if let Some(archived) = added(line, &own) {
@@ -789,6 +830,19 @@ impl Engine {
                 Some(password) => carriers::fetch_account(&account, &password, &self.context(interactive)).await,
             }
         };
+        // No internet here: the carrier isn't to blame. The line stays as it was, and goes
+        // first once the internet is back. The demo's lines always answer the same way.
+        if !self.demo && matches!(result, Err(FetchError::Network(_))) && !klue_core::net::internet().await {
+            self.waiting.lock().expect("waiting lock").insert(id.to_string());
+            self.set_offline(true);
+            self.set_refreshing(id, false);
+            return;
+        }
+        // The carrier answered, so the internet is there.
+        self.waiting.lock().expect("waiting lock").remove(id);
+        if !self.demo {
+            self.set_offline(false);
+        }
         match &result {
             Ok(_) => tracing::debug!("refreshed {}", account.id),
             Err(e) => tracing::warn!("refreshing {} failed: {e}", account.id),
@@ -816,26 +870,36 @@ impl Engine {
         if self.remote().is_some() {
             return;
         }
+        if self.still_offline().await {
+            return;
+        }
+        // Lines that found no internet go first, whenever they were due.
+        let waiting = std::mem::take(&mut *self.waiting.lock().expect("waiting lock"));
         let due: Vec<String> = {
             let data = self.data.lock().expect("data lock");
             let now = Utc::now();
-            data.accounts
+            let (first, rest): (Vec<_>, Vec<_>) = data
+                .accounts
                 .iter()
                 .filter(|a| a.carrier.supports_line(a.line) && !a.archived)
                 // A rejected password stays rejected: retrying in the background could lock the account.
                 .filter(|a| !matches!(a.last_error, Some(FetchError::BadCredentials)))
                 .filter(|a| {
                     let interval = chrono::Duration::from_std(a.refresh_every(&data.settings).duration()).unwrap_or(chrono::Duration::hours(1));
-                    a.last_attempt.is_none_or(|t| now - t >= interval)
+                    waiting.contains(&a.id) || a.last_attempt.is_none_or(|t| now - t >= interval)
                 })
-                .map(|a| a.id.clone())
-                .collect()
+                .partition(|a| waiting.contains(&a.id));
+            first.into_iter().chain(rest).map(|a| a.id.clone()).collect()
         };
         if !due.is_empty() {
             tracing::debug!(count = due.len(), "background refresh");
         }
         for id in due {
             self.refresh(&id, false).await;
+            // The internet went: the rest wait for it too.
+            if self.offline.load(Ordering::Relaxed) {
+                break;
+            }
         }
     }
 
@@ -855,6 +919,9 @@ impl Engine {
         let ids: Vec<String> = self.data.lock().expect("data lock").accounts.iter().filter(|a| !a.archived).map(|a| a.id.clone()).collect();
         for id in ids {
             self.refresh(&id, true).await;
+            if self.offline.load(Ordering::Relaxed) {
+                break;
+            }
         }
         self.refreshing_all.store(false, Ordering::Relaxed);
         self.bump();

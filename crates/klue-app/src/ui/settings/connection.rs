@@ -382,6 +382,9 @@ fn connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, current: &server::Server) -
     } else if matches!(status.problem, Some(Error::WrongKey)) {
         // It answered, and turned the key down.
         (w.key_refused, p.danger)
+    } else if matches!(status.problem, Some(Error::Offline)) {
+        // Nothing could have answered: it's this computer.
+        (w.no_internet, p.danger)
     } else {
         (w.offline, p.danger)
     };
@@ -398,7 +401,15 @@ fn connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, current: &server::Server) -
     let who = column![ctx.bold(name.clone(), 17.0), ctx.row(sub).spacing(6)].spacing(3).align_x(ctx.start());
     let card = container(
         ctx.row(vec![
-            container(ctx.icon(if status.online || status.problem.is_none() { Icon::Cloud } else { Icon::CloudOff }, 22.0, p.ac_tx))
+            container(ctx.icon(
+                match &status.problem {
+                    Some(Error::Offline) if !status.online => Icon::WifiOff,
+                    Some(_) if !status.online => Icon::CloudOff,
+                    _ => Icon::Cloud,
+                },
+                22.0,
+                p.ac_tx,
+            ))
                 .center(44)
                 .style(move |_| theme::fill(theme::fade(p.ac, 0.14), 12.0))
                 .into(),
@@ -487,7 +498,8 @@ fn limited<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, mut page: iced::widget::Colum
             if let Some(problem) = problem {
                 items.push(outcome(ctx, false, server::describe(problem, ctx.lang)));
             }
-            items.push(ctx.muted(w.sub_away, 12.5).line_height(1.45).into());
+            let help = if matches!(problem, Some(Error::Offline)) { w.offline_here_help } else { w.sub_away };
+            items.push(ctx.muted(help, 12.5).line_height(1.45).into());
         }
         items.push(ctx.outline(w.try_again, Some(wrap(Msg::TryNow))).into());
         page = page.push(column(items).spacing(10).align_x(ctx.start()));
@@ -535,7 +547,9 @@ fn away<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, problem: Option<&Error>) -> El<'
     if let Some(problem) = problem {
         items.push(outcome(ctx, false, server::describe(problem, ctx.lang)));
     }
-    if matches!(problem, Some(Error::WrongKey | Error::WrongServer)) {
+    if matches!(problem, Some(Error::Offline)) {
+        items.push(ctx.muted(w.offline_here_help, 12.5).line_height(1.45).into());
+    } else if matches!(problem, Some(Error::WrongKey | Error::WrongServer)) {
         let ready = Key::parse(&f.remote.new_key).is_some();
         items.push(column![ctx.semi(w.key_again, 13.5), ctx.muted(w.key_again_hint, 12.0)].spacing(2).align_x(ctx.start()).into());
         items.push(
@@ -560,8 +574,11 @@ fn away<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, problem: Option<&Error>) -> El<'
 fn state_of<'a>(ctx: &Ctx<'a>, h: &Health) -> El<'a> {
     let w = words(ctx.lang);
     let mut rows: Vec<El<'a>> = Vec::new();
-    if h.problems.is_empty() {
+    if h.problems.is_empty() && !h.offline {
         rows.push(container(outcome(ctx, true, w.all_working.into())).padding([10, 0]).into());
+    }
+    if h.offline {
+        rows.push(container(outcome(ctx, false, w.server_no_internet.into())).padding([10, 0]).into());
     }
     for problem in &h.problems {
         let text = match problem {

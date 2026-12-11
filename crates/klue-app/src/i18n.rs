@@ -1296,6 +1296,20 @@ pub fn error_text(e: &FetchError, carrier: Carrier, c: Clock, lang: Lang) -> Str
         FetchError::Carrier(msg) => {
             if ar { format!("رسالة من {name}: {msg}") } else { format!("{name} said: {msg}") }
         }
+        FetchError::Network(_) if e.is_no_internet() => {
+            if ar {
+                "هذا الكمبيوتر غير متصل بالإنترنت. حاول مرة أخرى عند عودته.".into()
+            } else {
+                "This computer isn’t connected to the internet. Try again once it’s back.".into()
+            }
+        }
+        FetchError::Network(_) if e.is_server_no_internet() => {
+            if ar {
+                format!("Klue Server غير متصل بالإنترنت، لذا لا يصل إلى {name} الآن. حاول مرة أخرى عند عودته.")
+            } else {
+                format!("Klue Server isn’t connected to the internet, so it can’t reach {name} now. Try again once it’s back.")
+            }
+        }
         FetchError::Network(_) => {
             if ar {
                 format!("تعذّر الاتصال بـ{name}. تأكد من اتصال الإنترنت.")
@@ -1351,6 +1365,8 @@ pub fn error_title(e: &FetchError, lang: Lang) -> &'static str {
         FetchError::CaptchaRejected => if ar { "لم يُقبل رمز التحقق" } else { "Captcha not accepted" },
         FetchError::InvalidNumber(_) => if ar { "رقم غير صحيح" } else { "Check the number" },
         FetchError::NoLine(_) => if ar { "الخط غير موجود" } else { "Line not found" },
+        FetchError::Network(_) if e.is_no_internet() => if ar { "لا يوجد إنترنت" } else { "No internet" },
+        FetchError::Network(_) if e.is_server_no_internet() => if ar { "لا يوجد إنترنت على الخادم" } else { "No internet on the server" },
         FetchError::Network(_) => if ar { "لا يوجد اتصال" } else { "No connection" },
         FetchError::AlreadyAdded { .. } => if ar { "مضاف بالفعل" } else { "Already in Klue" },
         _ => if ar { "تعذّر التحقق" } else { "Couldn’t verify" },
