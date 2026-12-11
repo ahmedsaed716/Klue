@@ -249,7 +249,7 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
         quota = quota.push(gap(18.0)).push(ctx.row(vec![left.into(), super::fill_x(), right.into()]).align_y(Alignment::End));
 
         // Meter with each alert threshold marked.
-        let meter = ctx.meter(m.remaining_pct() / 100.0, 16.0, if frozen { p.dv } else if low { p.danger } else { p.ac });
+        let meter = ctx.bundle_meter(m, 16.0, if frozen { p.dv } else if low { p.danger } else { p.ac });
         let meter: El<'a> = if alert.enabled && m.total > 0.0 {
             let mut parts: Vec<El<'a>> = Vec::new();
             let mut done = 0u16;
@@ -272,6 +272,10 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
         let used_text = if ar { format!("تم استخدام {used} {unit}") } else { format!("{used} {unit} used") };
         let mark_text = if !alert.enabled { String::new() } else if ar { format!("حد التنبيه {mark}") } else { format!("Alert at {mark}") };
         quota = quota.push(gap(6.0)).push(ctx.row(vec![ctx.muted(used_text, 12.0).into(), super::fill_x(), ctx.muted(mark_text, 12.0).into()]));
+        if m.parts.len() > 1 {
+            let fill = if frozen { p.dv } else if low { p.danger } else { p.ac };
+            quota = quota.push(gap(12.0)).push(parts_legend(ctx, m, fill, usage.renews_at));
+        }
 
         let levels: Vec<String> = alert.highest_first(m).iter().map(|t| one_threshold(t, m.unit, ctx.lang)).collect();
         let alert_text = match levels.split_first() {
@@ -351,6 +355,32 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
     column![body, feet].into()
 }
 
+/// What a consolidated bundle is made of, each with its shade on the bar: what's left of it,
+/// of how much, and when it ends if that isn't when the line renews.
+fn parts_legend<'a>(ctx: &Ctx<'a>, b: &Bundle, fill: Color, renews: Option<chrono::DateTime<chrono::Utc>>) -> El<'a> {
+    let p = ctx.p;
+    let unit = i18n::unit_name(b.unit, ctx.lang);
+    let rows: Vec<El<'a>> = b
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let shade = if i == 0 { fill } else { theme::brighter(fill, i) };
+            let swatch = container(Space::new()).width(10).height(10).style(theme::bg(shade, 3.0));
+            let mut name = part.name_in(ctx.lang).to_string();
+            if let Some(end) = part.expires_at.filter(|e| renews.is_none_or(|r| (r - *e).num_hours().abs() >= 24)) {
+                name = format!("{name} · {}", i18n::ends_in(end, ctx.now, ctx.lang));
+            }
+            let figure = format!("{} / {} {unit}", format::amount(part.remaining, b.unit), format::amount_short(part.total, b.unit));
+            ctx.row(vec![swatch.into(), ctx.muted(name, 12.0).into(), super::fill_x(), ctx.num(figure, 12.0, Weight::Semibold, p.mu).into()])
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+        })
+        .collect();
+    column(rows).spacing(5).into()
+}
+
 /// The row under a card: icon or switch, text, and a "Change" link.
 fn foot<'a>(ctx: &Ctx<'a>, lead: El<'a>, text: String, change: Message) -> El<'a> {
     container(
@@ -407,6 +437,14 @@ fn money_and_line<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> 
             pairs.push((s.after_quota, i18n::speed(throttled, ctx.lang)));
         }
     }
+    // What the carrier counted on calls and messages.
+    let used = usage.consumption.as_ref();
+    if let Some(calls) = used.and_then(|c| c.calls) {
+        pairs.push((i18n::calls_label(ctx.lang), i18n::minutes(calls, ctx.lang)));
+    }
+    if let Some(sms) = used.and_then(|c| c.sms).filter(|n| *n > 0.0) {
+        pairs.push((i18n::messages_label(ctx.lang), format::grouped(sms, 0)));
+    }
     let mut details = column![ctx.caps(s.line_info)].spacing(8).align_x(ctx.start());
     if pairs.is_empty() {
         details = details.push(ctx.muted("—", 13.5));
@@ -425,6 +463,9 @@ fn money_and_line<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> 
             .chain((chunk.len() < 2).then(|| Space::new().width(Length::FillPortion(1)).into()))
             .collect();
         details = details.push(ctx.row(cells).spacing(16));
+    }
+    if let Some(detail) = used.and_then(|c| i18n::calls_detail(c, account.carrier, ctx.lang)) {
+        details = details.push(ctx.muted(detail, 12.0));
     }
     if let Some(internet) = through {
         let note = ctx.row(vec![ctx.icon(Icon::Info, 14.0, p.mu), ctx.muted(i18n::we_access(internet, ctx.lang), 12.0).line_height(1.45).width(Length::Fill).into()]).spacing(8).align_y(Alignment::Start);
@@ -564,7 +605,7 @@ fn bundles<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a> 
         let name = column![ctx.semi(bundle.name_in(ctx.lang).to_string(), 13.5), kind].spacing(0).align_x(ctx.start());
         let left = ctx
             .row(vec![
-                container(super::bar(bundle.remaining_pct() / 100.0, 6.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()))
+                container(super::bundle_bar(bundle, 6.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()))
                     .width(Length::Fill)
                     .into(),
                 container(ctx.num(format!("{pct:.1}%"), 12.5, Weight::Normal, p.tx)).width(46).align_x(ctx.end()).into(),

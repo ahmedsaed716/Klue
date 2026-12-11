@@ -226,7 +226,7 @@ pub fn view<'a>(ctx: &Ctx<'a>) -> El<'a> {
     let edit = ctx.tool(Icon::Pencil, s.edit_group, Some(Message::OpenModal(ModalKind::Group(Some(group.id.clone())))), false);
     let head = ctx.row(vec![container(title).width(Length::Fill).align_x(ctx.start()).into(), edit]).align_y(Alignment::Start);
 
-    let mut cells: Vec<El<'a>> = cards.iter().enumerate().map(|(i, (c, account))| card(ctx, c, account, i, &all)).collect();
+    let mut cells: Vec<El<'a>> = cards.iter().enumerate().map(|(i, (c, account))| card(ctx, c, ctx.app.snap.shown(account), i, &all)).collect();
     cells.push(add_card(ctx, &group.id));
     let width = (ctx.app.main_size.width - 92.0 - 2.0 - 2.0 * 28.0).max(CARD_WIDTH);
     let columns = (((width + GAP) / (CARD_WIDTH + GAP)).floor() as usize).clamp(1, 4);
@@ -258,7 +258,7 @@ fn card<'a>(ctx: &Ctx<'a>, card: &'a Card, account: &'a Account, index: usize, a
     let usage = account.usage.as_ref();
     let main = account.main_bundle();
     let shown: Option<&Bundle> = match &card.bundle {
-        Some(key) => usage.and_then(|u| u.bundles.iter().find(|b| &b.key == key)),
+        Some(key) => usage.and_then(|u| u.bundle(key)),
         None => main,
     };
     let is_main = shown.zip(main).is_some_and(|(b, m)| b.key == m.key);
@@ -293,7 +293,7 @@ fn card<'a>(ctx: &Ctx<'a>, card: &'a Card, account: &'a Account, index: usize, a
             .spacing(8)
             .align_y(Vertical::Bottom);
             let fill = if dim { p.dv } else if low { p.danger } else { p.ac };
-            column![figures, super::bar(m.remaining_pct() / 100.0, 6.0, fill, p.sf, None, ctx.rtl())].spacing(10).into()
+            column![figures, super::bundle_bar(m, 6.0, fill, p.sf, None, ctx.rtl())].spacing(10).into()
         }
         None if gone => column![ctx.semi(kept_name(ctx, card), 14.0), ctx.muted(s.bundle_gone, 13.0)].spacing(2).align_x(ctx.start()).into(),
         None => ctx.muted(if usage.is_some() { "—" } else { s.waiting_first_sync }, 13.0).into(),
@@ -428,7 +428,7 @@ pub fn lines_view<'a>(ctx: &Ctx<'a>, f: &'a LinesPicker) -> El<'a> {
     let mut body = column![ctx.muted(s.group_lines_hint, 13.0)].spacing(16).align_x(ctx.start());
     let mut any = false;
     for carrier in data.carriers() {
-        let rows: Vec<El<'a>> = data.accounts_for(carrier).map(|a| line_rows(ctx, f, this, a)).collect();
+        let rows: Vec<El<'a>> = data.accounts_for(carrier).map(|a| line_rows(ctx, f, this, ctx.app.snap.shown(a))).collect();
         if rows.is_empty() {
             continue;
         }

@@ -362,7 +362,7 @@ impl App {
         let data = &self.snap.data;
         let carrier = self.shown_carrier()?;
         let picked = self.selected.get(&carrier).and_then(|id| data.account(id)).filter(|a| a.carrier == carrier && !a.archived);
-        picked.or_else(|| data.accounts_for(carrier).next())
+        picked.or_else(|| data.accounts_for(carrier).next()).map(|a| self.snap.shown(a))
     }
 
     fn title(&self, window: window::Id) -> String {

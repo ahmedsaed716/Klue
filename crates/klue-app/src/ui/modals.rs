@@ -106,7 +106,7 @@ impl Modal {
                 Some(a) => Modal::Rename(RenameForm { id, draft: a.nickname.clone().unwrap_or_default(), refresh: a.refresh, confirm_remove: false }),
                 None => Modal::None,
             },
-            ModalKind::Alerts(id) => match snap.data.account(&id) {
+            ModalKind::Alerts(id) => match snap.account(&id) {
                 Some(a) => {
                     let mut draft = a.alerts.clone();
                     let main_key = a.main_bundle().map(|b| b.key.clone());
@@ -262,7 +262,7 @@ pub fn view<'a>(ctx: &Ctx<'a>) -> Option<El<'a>> {
         Modal::None => None,
         Modal::Add(w) => Some(super::add::view(ctx, w)),
         Modal::Rename(f) => ctx.app.snap.data.account(&f.id).map(|a| rename(ctx, f, a)),
-        Modal::Alerts(f) => ctx.app.snap.data.account(&f.id).map(|a| alerts(ctx, f, a)),
+        Modal::Alerts(f) => ctx.app.snap.account(&f.id).map(|a| alerts(ctx, f, a)),
         Modal::Settings(f) => Some(super::settings::view(ctx, f)),
         Modal::Archived(f) => Some(archived(ctx, f)),
         Modal::Export(f) => Some(super::transfer::export_view(ctx, f)),

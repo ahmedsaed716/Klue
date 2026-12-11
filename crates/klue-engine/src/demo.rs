@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use klue_core::{
-    Bundle, BundleKind, BundleState, Carrier, FetchError, LineType, Unit, Usage,
+    Bundle, BundleKind, BundleState, Carrier, Consumption, FetchError, LineType, Unit, Usage,
     model::{LineInfo, Payment, PaymentKind, Speed},
     store::{Account, AppData, BundleAlert, Card, Group, LeadUnit, RenewalReminder, ThresholdMode},
 };
@@ -76,6 +76,7 @@ fn build(l: Line) -> Account {
             expires_at: Some(renew),
             state: if l.borrowed.is_some() && *kind == BundleKind::Flex { BundleState::Borrowed } else { BundleState::Active },
             settle_by: l.borrowed.filter(|_| *kind == BundleKind::Flex).map(|((m, d), _)| at(m, d)),
+            parts: Vec::new(),
         })
         .collect();
     for (bundle, B(.., alert)) in bundles.iter().zip(&l.bundles) {
@@ -93,6 +94,10 @@ fn build(l: Line) -> Account {
         Kept::Hours(h) => history(&mut a, &bundles, sub, fetched_at - chrono::Duration::hours(h), fetched_at, false, seed),
         Kept::Nothing => {}
     }
+    // What Vodafone's consumption page would say.
+    let calls = (40 + seed % 160) as f64;
+    let consumption = (l.carrier == Carrier::Vodafone)
+        .then(|| Consumption { calls: Some(calls), calls_onnet: Some((calls * 0.6).round()), calls_egp: Some(((calls * 7.0).round()) / 100.0), sms: Some((seed % 9) as f64) });
     a.apply_usage(Usage {
         owner_name: Some(l.owner.into()),
         package_name: Some(l.pkg.into()),
@@ -127,6 +132,7 @@ fn build(l: Line) -> Account {
                 })
                 .collect(),
         ),
+        consumption,
     }, &Default::default());
     a.last_attempt = Some(fetched_at);
     a
@@ -204,6 +210,10 @@ fn bundle_ar(index: usize, kind: BundleKind, name: &str, pkg_ar: Option<&str>) -
     match (index, kind) {
         (0, BundleKind::Data | BundleKind::Flex) => pkg_ar.map(String::from),
         _ if name == "Mobile data" => Some("موبايل انترنت".into()),
+        _ if name == "Plus Rollover" => Some("الميجابايتس المرحلة من باقة Plus".into()),
+        _ if name == "Extra Quota On Internet Bundle Upgrade" => Some("ميجابايتس هدية مع التحويل لباقة النت الأعلى".into()),
+        _ if name == "Megabytes to minutes" => Some("تحويل الميجابايتس لدقائق".into()),
+        _ if name == "Extra 25 GB" => Some("25 جيجا إضافية".into()),
         _ => None,
     }
 }
@@ -237,8 +247,12 @@ pub fn data() -> AppData {
             pkg: "New Plus Bundle 98 LE", pkg_ar: None, sub: (11, 8), renew: (12, 8), remind: (2, LeadUnit::Days),
             bundles: vec![
                 B(K::Data, "New Plus Bundle 98 LE - 4750Mega", 4750.0, 1310.0, U::Mb, Some(500.0)),
-                B(K::Addon, "MI Minutes Conversion Optin", 500.0, 240.0, U::Mb, None),
+                // What Vodafone's report adds into the bundle, apart: last cycle's rollover and
+                // a gift that came with an upgrade.
+                B(K::Addon, "Plus Rollover", 3000.0, 820.0, U::Mb, None),
+                B(K::Addon, "Extra Quota On Internet Bundle Upgrade", 4750.0, 4750.0, U::Mb, None),
                 B(K::Minutes, "All-network minutes", 1500.0, 1020.0, U::Minutes, Some(150.0)),
+                B(K::Other, "Megabytes to minutes", 600.0, 584.0, U::Mb, None),
             ],
             balance: 23.75, price: 98.0, borrowed: None, plan: "Worry Free 14 PT", plan_ar: Some("ريح بالك ١٤ قرش"), since: (2021, 6, 1),
             payments: vec![(11, 9, 120.0, "Card •••• 4242", None), (10, 24, 135.0, "Card •••• 4242", None), (10, 3, 120.0, "Card •••• 1881", None), (9, 12, 100.0, "Topup via fawry", None)],
@@ -314,6 +328,7 @@ pub async fn verify(carrier: Carrier, line: LineType, number: &str, password: &s
             expires_at: Some(renew),
             state: BundleState::Active,
             settle_by: None,
+            parts: Vec::new(),
         }],
         subscribed_at: Some(sub),
         renews_at: Some(renew),
@@ -329,6 +344,7 @@ pub async fn verify(carrier: Carrier, line: LineType, number: &str, password: &s
             valid_until: None,
         },
         payments: Some(Vec::new()),
+        consumption: None,
     })
 }
 
@@ -363,6 +379,7 @@ fn we_landline(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usag
         expires_at: Some(renew),
         state: BundleState::Active,
         settle_by: None,
+        parts: Vec::new(),
     };
     Usage {
         owner_name: Some("Youssef Adel Mansour".into()),
@@ -386,6 +403,7 @@ fn we_landline(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usag
             valid_until: None,
         },
         payments: Some(Vec::new()),
+        consumption: None,
     }
 }
 
@@ -403,6 +421,7 @@ fn we_mobile(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usage 
         expires_at: Some(renew),
         state: BundleState::Active,
         settle_by: None,
+        parts: Vec::new(),
     };
     Usage {
         owner_name: Some("Youssef Adel Mansour".into()),
@@ -426,6 +445,7 @@ fn we_mobile(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usage 
             valid_until: None,
         },
         payments: Some(Vec::new()),
+        consumption: None,
     }
 }
 
@@ -444,6 +464,7 @@ fn orange_units_line(number: String, renew: DateTime<Utc>) -> Usage {
         expires_at: Some(renew),
         state,
         settle_by: None,
+        parts: Vec::new(),
     };
     Usage {
         owner_name: Some("Youssef Adel Mansour".into()),
@@ -470,6 +491,7 @@ fn orange_units_line(number: String, renew: DateTime<Utc>) -> Usage {
             valid_until: Some(renew + chrono::Duration::days(100)),
         },
         payments: None,
+        consumption: None,
     }
 }
 

@@ -38,6 +38,8 @@ pub enum Op {
     SetAlertDefaults { alerts: AlertDefaults },
     /// Recharge amounts with VAT, or the carriers' prices without it. New in 0.7.
     SetVat { included: bool },
+    /// Related bundles as one, or each on its own. New in 0.8.
+    SetConsolidate { on: bool },
     /// Gives every number the alert settings for all numbers, with the share shown in
     /// Settings.
     ApplyAlertDefaults,
@@ -99,6 +101,7 @@ pub fn apply(data: &mut AppData, op: &Op) {
         Op::SetRefreshAll { every } => data.settings.refresh = *every,
         Op::SetAlertDefaults { alerts } => data.settings.alerts = alerts.clone(),
         Op::SetVat { included } => data.settings.vat_included = *included,
+        Op::SetConsolidate { on } => data.settings.consolidate = *on,
         Op::ApplyAlertDefaults => {
             data.settings.alerts.percent = Some(data.settings.alerts.percent_or_default());
             data.apply_alert_defaults();

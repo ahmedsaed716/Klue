@@ -55,6 +55,9 @@ pub trait Remote: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub data: AppData,
+    /// With related bundles consolidated (the setting), the lines that change, by id. See
+    /// [`Snapshot::shown`].
+    pub consolidated: BTreeMap<String, Account>,
     /// Accounts with a refresh in flight.
     pub refreshing: BTreeSet<String>,
     /// A Refresh all is running (its refreshes are also in `refreshing`).
@@ -66,6 +69,24 @@ impl Snapshot {
     pub fn is_refreshing(&self, id: &str) -> bool {
         self.refreshing.contains(id)
     }
+
+    /// A line as it's shown: consolidated, when that's the setting and it changes anything.
+    pub fn shown<'a>(&'a self, account: &'a Account) -> &'a Account {
+        self.consolidated.get(&account.id).unwrap_or(account)
+    }
+
+    /// The line with this id, as it's shown.
+    pub fn account(&self, id: &str) -> Option<&Account> {
+        self.data.account(id).map(|a| self.shown(a))
+    }
+}
+
+/// [`Snapshot::consolidated`] for `data`.
+pub fn consolidated(data: &AppData) -> BTreeMap<String, Account> {
+    if !data.settings.consolidate {
+        return BTreeMap::new();
+    }
+    data.accounts.iter().filter_map(|a| a.consolidated().map(|c| (a.id.clone(), c))).collect()
 }
 
 /// A captcha the model couldn't read, for a person to type.
@@ -153,8 +174,10 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        let data = self.data.lock().expect("data lock").clone();
         Snapshot {
-            data: self.data.lock().expect("data lock").clone(),
+            consolidated: consolidated(&data),
+            data,
             refreshing: self.refreshing.lock().expect("refreshing lock").clone(),
             refreshing_all: self.refreshing_all.load(Ordering::Relaxed),
             demo: self.demo,
@@ -773,7 +796,9 @@ impl Engine {
             data.accounts
                 .iter()
                 .filter(|a| !a.archived)
-                .flat_map(|a| alerts::due(a, now).into_iter().map(move |e| (a.clone(), e)))
+                // Consolidated bundles alert on what they add up to, as they're shown.
+                .map(|a| if data.settings.consolidate { a.consolidated().unwrap_or_else(|| a.clone()) } else { a.clone() })
+                .flat_map(|a| alerts::due(&a, now).into_iter().map(move |e| (a.clone(), e)))
                 .collect()
         };
         if !due.is_empty() {

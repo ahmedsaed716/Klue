@@ -87,7 +87,7 @@ pub(crate) fn card(svg: &mut Svg, x: f32, y: f32, w: f32, account: &Account, car
             svg.text(unit_x, base - 1.0, &words::left(b.unit, lang), font(13.0, 600, MUTED), Align::Start);
             svg.text(x + w - pad, base - 1.0, &format!("{:.0}%", b.remaining_pct()), font(13.0, 600, MUTED), Align::End);
             let fill = if s.dim { GREY_BAR } else if s.low { DANGER } else { YELLOW };
-            svg.bar(area(x + pad, base + 10.0, w - pad * 2.0, 6.0), b.remaining_pct() / 100.0, fill, SURFACE);
+            svg.bundle_bar(area(x + pad, base + 10.0, w - pad * 2.0, 6.0), b, fill, SURFACE);
         }
         None if s.gone => {
             let kept = if lang == Lang::Ar { card.name_ar.as_deref().or(card.name.as_deref()) } else { card.name.as_deref() };

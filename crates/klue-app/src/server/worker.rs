@@ -266,6 +266,7 @@ impl Server {
         };
         match op {
             Op::SetVat { .. } => at_least([0, 7, 0]),
+            Op::SetConsolidate { .. } => at_least([0, 8, 0]),
             _ => true,
         }
     }

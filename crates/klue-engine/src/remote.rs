@@ -64,11 +64,15 @@ pub struct SharedSettings {
     /// Recharge amounts with VAT; the server's messages and reports follow it too.
     #[serde(default)]
     pub vat_included: bool,
+    /// Related bundles as one, in the server's pictures, reports and alerts too. Servers
+    /// before 0.8 don't have it, and leave each computer's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consolidate: Option<bool>,
 }
 
 impl SharedSettings {
     pub fn of(s: &Settings) -> Self {
-        Self { refresh: s.refresh, carrier_order: s.carrier_order.clone(), alerts: s.alerts.clone(), vat_included: s.vat_included }
+        Self { refresh: s.refresh, carrier_order: s.carrier_order.clone(), alerts: s.alerts.clone(), vat_included: s.vat_included, consolidate: Some(s.consolidate) }
     }
 
     pub fn apply_to(&self, s: &mut Settings) {
@@ -76,6 +80,9 @@ impl SharedSettings {
         s.carrier_order = self.carrier_order.clone();
         s.alerts = self.alerts.clone();
         s.vat_included = self.vat_included;
+        if let Some(on) = self.consolidate {
+            s.consolidate = on;
+        }
     }
 }
 

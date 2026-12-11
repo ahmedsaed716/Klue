@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Datelike, Local, Timelike, Utc};
 use klue_core::{
-    BundleKind, BundleState, Carrier, FetchError, LineType, Unit, format,
+    BundleKind, BundleState, Carrier, Consumption, FetchError, LineType, Unit, format,
     store::{Clock, Lang},
 };
 
@@ -1030,6 +1030,37 @@ pub fn recharge_to_renew(needed: f64, vat_included: bool, lang: Lang) -> String 
 
 /// On the page of a WE landline or mobile line, which Klue reads through the WE account of a
 /// home internet line that has access to it.
+pub fn calls_label(lang: Lang) -> &'static str {
+    if is_ar(lang) { "المكالمات" } else { "Calls" }
+}
+
+pub fn messages_label(lang: Lang) -> &'static str {
+    if is_ar(lang) { "الرسائل" } else { "Messages" }
+}
+
+/// "187 min"; whole minutes, like the carrier's page.
+pub fn minutes(n: f64, lang: Lang) -> String {
+    let n = format::grouped(n.ceil(), 0);
+    if is_ar(lang) { format!("{n} دقيقة") } else { format!("{n} min") }
+}
+
+/// Under the minutes on calls: those to the carrier's own numbers, and what calls took from
+/// the balance.
+pub fn calls_detail(c: &Consumption, carrier: Carrier, lang: Lang) -> Option<String> {
+    let ar = is_ar(lang);
+    let mut parts = Vec::new();
+    if let Some(own) = c.calls_onnet.filter(|_| c.calls.is_some()) {
+        let n = format::grouped(own.ceil(), 0);
+        let name = carrier_name(carrier, lang);
+        parts.push(if ar { format!("{n} لأرقام {name}") } else { format!("{n} to {name} numbers") });
+    }
+    if let Some(egp) = c.calls_egp.filter(|e| *e > 0.0) {
+        let m = format::money(egp);
+        parts.push(if ar { format!("{m} جنيه من الرصيد") } else { format!("{m} EGP from the balance") });
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 pub fn we_access(internet: &str, lang: Lang) -> String {
     let n = format::pretty_number(internet);
     if is_ar(lang) {

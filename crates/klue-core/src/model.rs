@@ -132,6 +132,54 @@ pub struct Bundle {
     /// For a borrowed bundle: when it freezes unless paid.
     #[serde(default)]
     pub settle_by: Option<DateTime<Utc>>,
+    /// With related bundles consolidated ([`Usage::consolidated`]), what this one is made of:
+    /// itself first, then what adds to it. Empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+}
+
+/// One of the bundles a consolidated one is made of, in its unit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub key: String,
+    pub kind: BundleKind,
+    pub name: String,
+    #[serde(default)]
+    pub name_ar: Option<String>,
+    pub total: f64,
+    pub remaining: f64,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl Part {
+    pub fn name_in(&self, lang: Lang) -> &str {
+        self.name_ar.as_deref().filter(|_| lang == Lang::Ar).unwrap_or(&self.name)
+    }
+}
+
+/// Bundles that can be counted together: data in GB or MB, Flexes, minutes, messages. Bundles
+/// for social apps, other units, and bundles that aren't running yet stay on their own.
+fn family(b: &Bundle) -> Option<u8> {
+    if matches!(b.kind, BundleKind::Social | BundleKind::Other) || b.state == BundleState::Inactive {
+        return None;
+    }
+    match b.unit {
+        Unit::Gb | Unit::Mb => Some(0),
+        Unit::Flex => Some(1),
+        Unit::Minutes => Some(2),
+        Unit::Sms => Some(3),
+        Unit::Units | Unit::Egp => None,
+    }
+}
+
+/// An amount in `from` as `to`, for data in GB or MB.
+pub fn in_unit(x: f64, from: Unit, to: Unit) -> f64 {
+    match (from, to) {
+        (Unit::Gb, Unit::Mb) => x * 1024.0,
+        (Unit::Mb, Unit::Gb) => x / 1024.0,
+        _ => x,
+    }
 }
 
 impl Bundle {
@@ -166,6 +214,16 @@ pub(crate) fn order_bundles(bundles: &mut [Bundle]) {
     bundles.sort_by(|a, b| b.size().total_cmp(&a.size()));
     if let Some(pos) = bundles.iter().position(|b| b.remaining > 0.0) {
         bundles[..=pos].rotate_right(1);
+    }
+}
+
+/// [`order_bundles`] for bundles that come in groups, a bundle and what adds to it: groups by
+/// their size together, the largest with something left first. Each keeps its own order.
+pub(crate) fn order_groups(groups: &mut [Vec<Bundle>]) {
+    let size = |g: &Vec<Bundle>| g.iter().map(Bundle::size).sum::<f64>();
+    groups.sort_by(|a, b| size(b).total_cmp(&size(a)));
+    if let Some(pos) = groups.iter().position(|g| g.iter().any(|b| b.remaining > 0.0)) {
+        groups[..=pos].rotate_right(1);
     }
 }
 
@@ -262,6 +320,26 @@ pub struct Usage {
     /// Newest first. `None` if the history couldn't be read.
     #[serde(default)]
     pub payments: Option<Vec<Payment>>,
+    /// What the line used on calls and messages, where the carrier counts it (Vodafone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumption: Option<Consumption>,
+}
+
+/// What a line used on calls and messages so far, as Vodafone's consumption page counts it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Consumption {
+    /// Minutes on calls, to every network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<f64>,
+    /// The minutes to the carrier's own numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_onnet: Option<f64>,
+    /// What calls took from the balance, VAT included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_egp: Option<f64>,
+    /// Messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sms: Option<f64>,
 }
 
 impl Usage {
@@ -280,9 +358,64 @@ impl Usage {
 
     /// The main quota, preferring the user's pick while it exists.
     pub fn main_for(&self, preferred: Option<&str>) -> Option<&Bundle> {
-        preferred
-            .and_then(|key| self.bundles.iter().find(|b| b.key == key))
-            .or_else(|| self.main())
+        preferred.and_then(|key| self.bundle(key)).or_else(|| self.main())
+    }
+
+    /// The bundle with this key, or the consolidated one it's part of.
+    pub fn bundle(&self, key: &str) -> Option<&Bundle> {
+        self.bundles.iter().find(|b| b.key == key).or_else(|| self.bundles.iter().find(|b| b.parts.iter().any(|p| p.key == key)))
+    }
+
+    /// Related bundles as one: an add-on, a rollover or a gift joins the bundle of the same
+    /// kind of unit ([`family`]) and state that it adds to, which then counts them all in its
+    /// unit and lists them in [`Bundle::parts`]. The first non-add-on of a kind leads; the
+    /// bundles keep their order otherwise. `None` when nothing joins anything.
+    pub fn consolidated(&self) -> Option<Usage> {
+        let mut shown: Vec<Bundle> = Vec::new();
+        let mut merged = false;
+        // Where each kind's bundles go, by its first bundle's position.
+        let mut groups: Vec<(Option<u8>, BundleState, Vec<&Bundle>)> = Vec::new();
+        for b in &self.bundles {
+            match family(b).and_then(|f| groups.iter_mut().find(|(g, state, _)| *g == Some(f) && *state == b.state)) {
+                Some((_, _, members)) => {
+                    members.push(b);
+                    merged = true;
+                }
+                None => groups.push((family(b), b.state, vec![b])),
+            }
+        }
+        if !merged {
+            return None;
+        }
+        for (_, _, members) in groups {
+            if members.len() == 1 {
+                shown.push(members[0].clone());
+                continue;
+            }
+            let lead = members.iter().position(|b| b.kind != BundleKind::Addon).unwrap_or(0);
+            let mut ordered = members.clone();
+            let lead = ordered.remove(lead);
+            ordered.insert(0, lead);
+            let mut one = lead.clone();
+            one.total = 0.0;
+            one.remaining = 0.0;
+            one.parts = ordered
+                .iter()
+                .map(|b| Part {
+                    key: b.key.clone(),
+                    kind: b.kind,
+                    name: b.name.clone(),
+                    name_ar: b.name_ar.clone(),
+                    total: in_unit(b.total, b.unit, lead.unit),
+                    remaining: in_unit(b.remaining, b.unit, lead.unit),
+                    expires_at: b.expires_at,
+                })
+                .collect();
+            one.total = one.parts.iter().map(|p| p.total).sum();
+            one.remaining = one.parts.iter().map(|p| p.remaining).sum();
+            shown.push(one);
+        }
+        Some(Usage { bundles: shown, ..self.clone() })
     }
 
     /// All bundles, main quota first.
@@ -361,7 +494,57 @@ mod tests {
     }
 
     fn bundle(name: &str, unit: Unit, total: f64, remaining: f64) -> Bundle {
-        Bundle { key: slug(name), kind: BundleKind::Other, name: name.into(), name_ar: None, unit, total, remaining, starts_at: None, expires_at: None, state: BundleState::Active, settle_by: None }
+        Bundle { key: slug(name), kind: BundleKind::Other, name: name.into(), name_ar: None, unit, total, remaining, starts_at: None, expires_at: None, state: BundleState::Active, settle_by: None, parts: Vec::new() }
+    }
+
+    fn usage_of(bundles: Vec<Bundle>) -> Usage {
+        Usage {
+            owner_name: None,
+            package_name: None,
+            package_name_ar: None,
+            balance_egp: None,
+            owed_egp: None,
+            renewal_egp: None,
+            bundles,
+            subscribed_at: None,
+            renews_at: None,
+            fetched_at: Utc::now(),
+            info: LineInfo::default(),
+            payments: None,
+            consumption: None,
+        }
+    }
+
+    #[test]
+    fn related_bundles_consolidate_under_the_bundle_they_add_to() {
+        let of = |name, kind, unit, total, remaining| Bundle { kind, ..bundle(name, unit, total, remaining) };
+        let usage = usage_of(vec![
+            of("Giga Tank - 400 GB", BundleKind::Addon, Unit::Gb, 400.0, 350.0),
+            of("Super 140", BundleKind::Data, Unit::Gb, 140.0, 20.0),
+            of("Topup", BundleKind::Addon, Unit::Mb, 5120.0, 1024.0),
+            of("Minutes", BundleKind::Minutes, Unit::Minutes, 500.0, 100.0),
+            of("WhatsApp", BundleKind::Social, Unit::Gb, 5.0, 4.0),
+        ]);
+        let shown = usage.consolidated().unwrap();
+        // The internet bundle leads its add-ons, even one listed first, and counts them in GB.
+        let main = &shown.bundles[0];
+        assert_eq!((main.key.as_str(), main.kind, main.total, main.remaining), ("super-140", BundleKind::Data, 545.0, 371.0));
+        let parts: Vec<_> = main.parts.iter().map(|p| (p.key.as_str(), p.total, p.remaining)).collect();
+        assert_eq!(parts, [("super-140", 140.0, 20.0), ("giga-tank-400-gb", 400.0, 350.0), ("topup", 5.0, 1.0)]);
+        // Minutes are another kind, and bundles for social apps stay on their own.
+        assert_eq!(shown.bundles.iter().map(|b| b.key.as_str()).collect::<Vec<_>>(), ["super-140", "minutes", "whatsapp"]);
+        assert!(shown.bundles[1].parts.is_empty());
+        // A part's key finds the bundle it joined, so cards and a picked main quota still work.
+        assert_eq!(shown.bundle("topup").map(|b| b.key.as_str()), Some("super-140"));
+        assert_eq!(shown.main_for(Some("giga-tank-400-gb")).map(|b| b.key.as_str()), Some("super-140"));
+
+        // A frozen gift doesn't join a bundle in use, and nothing else joins: nothing to do.
+        let frozen = usage_of(vec![
+            of("Flex 100", BundleKind::Flex, Unit::Flex, 5000.0, 3000.0),
+            Bundle { state: BundleState::Frozen, ..of("Gift Flexes", BundleKind::Addon, Unit::Flex, 500.0, 500.0) },
+            of("Fakka 19 LE", BundleKind::Other, Unit::Units, 425.0, 120.0),
+        ]);
+        assert!(frozen.consolidated().is_none());
     }
 
     #[test]
@@ -397,6 +580,7 @@ mod tests {
             fetched_at: Utc::now(),
             info: LineInfo::default(),
             payments: None,
+            consumption: None,
         };
         assert_eq!(usage.main_for(None).unwrap().name, "data");
         assert_eq!(usage.main_for(Some("minutes")).unwrap().name, "minutes");
@@ -420,6 +604,7 @@ mod tests {
             fetched_at: Utc::now(),
             info: LineInfo { payment, ..LineInfo::default() },
             payments: None,
+            consumption: None,
         };
         assert_eq!(usage(Some(395.0), Some(120.3), None, Some(PaymentKind::Prepaid)).recharge_needed(), Some(274.7));
         // A borrowed bundle's debt goes first, its VAT taken off like the price's.
@@ -447,6 +632,7 @@ mod tests {
             expires_at: None,
             state: BundleState::Active,
             settle_by: None,
+            parts: Vec::new(),
         };
         let mut v = vec![b("Extra 25 GB"), b("Extra 25 GB"), b("سوشيال")];
         assign_keys(&mut v);

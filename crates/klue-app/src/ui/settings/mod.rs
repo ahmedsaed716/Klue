@@ -249,6 +249,7 @@ pub enum Msg {
     RefreshEvery(RefreshEvery),
     Clock(Clock),
     Vat(bool),
+    Consolidate(bool),
     /// Alerts for all numbers: saved as they change, applied to every number on AllApply.
     AllMain,
     AllOthers,
@@ -379,6 +380,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::RefreshEvery(r) => shared.apply(Op::SetRefreshAll { every: r }),
         Msg::Clock(c) => shared.update(|d| d.settings.clock = c),
         Msg::Vat(included) => shared.apply(Op::SetVat { included }),
+        Msg::Consolidate(on) => shared.apply(Op::SetConsolidate { on }),
         msg @ (Msg::AllMain
         | Msg::AllOthers
         | Msg::AllPercent(_)
@@ -838,6 +840,11 @@ fn general<'a>(ctx: &Ctx<'a>, connected: bool) -> El<'a> {
         36.0,
         13.0,
     );
+    let related = ctx.segmented(
+        [(true, w.together), (false, w.apart)].into_iter().map(|(on, label)| (label.to_string(), settings.consolidate == on, Some(wrap(Msg::Consolidate(on))))).collect(),
+        36.0,
+        13.0,
+    );
     column![
         column![super::modals::label(ctx, s.theme), gap(8.0), ctx.row(cards).spacing(8), gap(8.0), ctx.muted(s.match_hint, 12.0)].align_x(ctx.start()),
         ctx.row(vec![
@@ -848,6 +855,7 @@ fn general<'a>(ctx: &Ctx<'a>, connected: bool) -> El<'a> {
         .align_y(Alignment::Start),
         column![super::modals::label(ctx, s.check_every), gap(6.0), every, gap(6.0), ctx.muted(check_hint, 12.0)].align_x(ctx.start()),
         column![super::modals::label(ctx, w.recharge_amounts), gap(6.0), vat, gap(6.0), ctx.muted(w.vat_hint, 12.0)].align_x(ctx.start()),
+        column![super::modals::label(ctx, w.related_bundles), gap(6.0), related, gap(6.0), ctx.muted(w.related_hint, 12.0)].align_x(ctx.start()),
         column![
             hline(p.dv, 2.0),
             line(ctx, s.startup, None, ctx.toggle(settings.launch_at_startup, wrap(Msg::Startup))),

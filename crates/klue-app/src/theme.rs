@@ -211,6 +211,12 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
     Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
 }
 
+/// A brighter shade of `color`: what adds to a consolidated bundle, the `n`th part after the
+/// bundle's own a little brighter each time.
+pub fn brighter(color: Color, n: usize) -> Color {
+    mix(color, Color::WHITE, (0.22 + 0.14 * n.saturating_sub(1) as f32).min(0.6))
+}
+
 // ---------------------------------------------------------------------------------------
 // Containers
 

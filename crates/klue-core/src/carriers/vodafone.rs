@@ -5,8 +5,16 @@
 //! the plan name, the Flex bundle's state (`pim/product`) and payments are optional extras.
 //! The plan and the Flex page are read in Arabic too, for the plan's Arabic name.
 //!
+//! The report adds a bundle's extras into it: the rollover from the last cycle and extra quotas
+//! given with an upgrade show as one bucket. The product inventory (`pim/product`, the internet's
+//! `MIProfile` and the Flex page's) counts each on its own, so the bucket is split into them when
+//! the counts add up. `usagemng/usage?@type=DetailedAggregated` says what was used on calls and
+//! messages, which the web app shows as "Consumption".
+//!
 //! The token's `userInfo` claim has the line's profile. Its signature isn't checked: it
 //! comes straight from Vodafone over TLS and is only read.
+
+use std::collections::HashMap;
 
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -17,10 +25,10 @@ use wreq::header::{ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, LOCATION, ORIGIN, REFE
 
 use super::FetchContext;
 use crate::{
-    Bundle, BundleKind, BundleState, FetchError, LineType, Unit, Usage,
+    Bundle, BundleKind, BundleState, Consumption, FetchError, LineType, Unit, Usage,
     format::{self, tidy_name},
     http, json as j,
-    model::{LineInfo, Payment, PaymentKind, assign_keys, order_bundles},
+    model::{LineInfo, Payment, PaymentKind, assign_keys, order_groups},
     store::Lang,
 };
 
@@ -105,7 +113,37 @@ pub async fn fetch(number: &str, password: &str, ctx: &FetchContext<'_>) -> Resu
         }
         None => (None, None, None),
     };
-    let mut usage = parse_usage(&report, profile.name.clone(), plan.as_deref(), plan_ar.as_deref(), Utc::now())?;
+    let payer = profile.user_id.clone().unwrap_or_else(|| msisdn.clone());
+
+    // A bucket that adds products together is split by the product inventory: the internet's
+    // for data, the Flex page's for Flexes. Only lines with such a bucket ask for it.
+    let mut products = Vec::new();
+    let mut names_ar = HashMap::new();
+    if merges_products(&report, "data")
+        && let Some(v) = product_inventory(&client, &access_token, &msisdn, "MIProfile", Lang::En, ctx).await
+    {
+        products.extend(parse_products(&v));
+        if let Some(ar) = product_inventory(&client, &access_token, &msisdn, "MIProfile", Lang::Ar, ctx).await {
+            names_ar.extend(product_names_ar(&ar));
+        }
+    }
+    // Flex bundles can be borrowed or frozen; the Flex page says which, and until when.
+    let flex_page = if has_bucket(&report, "flex") { flex_profile(&client, &access_token, &payer, Lang::En, ctx).await } else { None };
+    let mut flex = flex_page.as_ref().and_then(parse_flex_status);
+    let flex_split = flex_page.is_some() && merges_products(&report, "flex");
+    if flex.as_ref().is_some_and(|f| f.plan.is_some()) || flex_split {
+        let ar = flex_profile(&client, &access_token, &payer, Lang::Ar, ctx).await;
+        if let Some(flex) = &mut flex {
+            flex.plan_ar = ar.as_ref().and_then(parse_flex_status).and_then(|s| s.plan).and_then(|p| format::arabic(&p));
+        }
+        if flex_split && let Some(ar) = &ar {
+            names_ar.extend(product_names_ar(ar));
+        }
+    }
+    if flex_split && let Some(v) = &flex_page {
+        products.extend(parse_products(v));
+    }
+    let mut usage = parse_usage_with(&report, profile.name.clone(), plan.as_deref(), plan_ar.as_deref(), &products, &names_ar, Utc::now())?;
 
     // Optional extras.
     usage.info = LineInfo {
@@ -118,18 +156,14 @@ pub async fn fetch(number: &str, password: &str, ctx: &FetchContext<'_>) -> Resu
         since: None,
         valid_until: None,
     };
-    let payer = profile.user_id.as_deref().unwrap_or(&msisdn);
-    // Flex bundles can be borrowed or frozen; the Flex page says which, and until when.
-    if usage.bundles.iter().any(|b| b.kind == BundleKind::Flex)
-        && let Some(mut flex) = flex_status(&client, &access_token, payer, Lang::En, ctx).await
+    if let Some(flex) = &flex
+        && usage.bundles.iter().any(|b| b.kind == BundleKind::Flex)
     {
-        if flex.plan.is_some() {
-            flex.plan_ar = flex_status(&client, &access_token, payer, Lang::Ar, ctx).await.and_then(|ar| ar.plan).and_then(|p| format::arabic(&p));
-        }
-        apply_flex_status(&mut usage, &flex);
+        apply_flex_status(&mut usage, flex);
     }
     usage.renewal_egp = renewal_price(usage.package_name.as_deref(), plan_cost);
-    usage.payments = payment_history(&client, &access_token, payer, ctx).await;
+    usage.consumption = consumption(&client, &access_token, &msisdn, ctx).await;
+    usage.payments = payment_history(&client, &access_token, &payer, ctx).await;
     Ok(usage)
 }
 
@@ -169,7 +203,8 @@ fn accept_language(lang: Lang) -> &'static str {
     }
 }
 
-async fn flex_status(client: &wreq::Client, access_token: &str, msisdn: &str, lang: Lang, ctx: &FetchContext<'_>) -> Option<FlexStatus> {
+/// The Flex page's products: the Flex bundle's state, and each product's Flexes.
+async fn flex_profile(client: &wreq::Client, access_token: &str, msisdn: &str, lang: Lang, ctx: &FetchContext<'_>) -> Option<Value> {
     let url = format!("{BASE}/services/dxl/pim/product?relatedParty.id={msisdn}&@type=FlexFaceLiftProfile");
     let resp = dxl_get_in(client, &url, access_token, msisdn, lang).send().await.ok()?;
     let v = http::json_body(resp, "Vodafone flex status")
@@ -177,7 +212,67 @@ async fn flex_status(client: &wreq::Client, access_token: &str, msisdn: &str, la
         .inspect_err(|e| tracing::info!("Vodafone flex status unavailable: {e}"))
         .ok()?;
     ctx.dump(if lang == Lang::Ar { "vf-flex-ar" } else { "vf-flex" }, &v);
-    parse_flex_status(&v)
+    Some(v)
+}
+
+/// The products of one kind on the line (`MIProfile` for the internet), as the web app's
+/// bundle pages ask for them.
+async fn product_inventory(client: &wreq::Client, access_token: &str, msisdn: &str, kind: &str, lang: Lang, ctx: &FetchContext<'_>) -> Option<Value> {
+    let url = format!("{BASE}/services/dxl/pim/product?relatedParty.id={msisdn}&place.@referredType=Local&@type={kind}");
+    let resp = dxl_get_in(client, &url, access_token, msisdn, lang).send().await.ok()?;
+    let v = http::json_body(resp, "Vodafone products")
+        .await
+        .inspect_err(|e| tracing::info!("Vodafone products unavailable: {e}"))
+        .ok()?;
+    ctx.dump(&format!("vf-products-{}", if lang == Lang::Ar { "ar" } else { "en" }), &v);
+    Some(v)
+}
+
+/// What the line used on calls and messages: the web app's "Consumption".
+async fn consumption(client: &wreq::Client, access_token: &str, msisdn: &str, ctx: &FetchContext<'_>) -> Option<Consumption> {
+    let url = format!("{BASE}/services/dxl/usagemng/usage?@type=DetailedAggregated&relatedParty.id={msisdn}");
+    let resp = dxl_get(client, &url, access_token, msisdn).send().await.ok()?;
+    let v = http::json_body(resp, "Vodafone consumption")
+        .await
+        .inspect_err(|e| tracing::info!("Vodafone consumption unavailable: {e}"))
+        .ok()?;
+    ctx.dump("vf-consumption", &v);
+    parse_consumption(&v)
+}
+
+/// Each kind's quantity is `usageCharacteristic`'s "quantity", and what it took from the
+/// balance `ratedProductUsage`'s amount. Calls add up every network (`VOICE_ONNET`,
+/// `VOICE_XNET`, `VOICE_NATIONAL`, plain `VOICE`, and their `_EXTRA`s), as the web app does;
+/// they're minutes on Flex lines too, where they cost Flexes rather than money. The internet's
+/// figure (`MI`) isn't read: its unit isn't known.
+pub(crate) fn parse_consumption(v: &Value) -> Option<Consumption> {
+    let add = |slot: &mut Option<f64>, x: f64| *slot = Some(slot.unwrap_or(0.0) + x);
+    let mut out = Consumption::default();
+    for item in v.as_array()? {
+        let Some(kind) = j::text(&item["type"]).map(|t| t.to_ascii_uppercase()) else { continue };
+        let characteristics = item["usageCharacteristic"].as_array();
+        let quantity = characteristics
+            .into_iter()
+            .flatten()
+            .find(|c| j::text(&c["name"]).is_some_and(|n| n.eq_ignore_ascii_case("quantity")))
+            .or_else(|| characteristics.and_then(|c| c.first()))
+            .and_then(|c| j::num(&c["value"]));
+        let Some(quantity) = quantity.filter(|q| *q >= 0.0) else { continue };
+        let charged = j::num(&item["ratedProductUsage"][0]["taxIncludedRatingAmount"]).filter(|a| *a >= 0.0);
+        if kind.starts_with("VOICE") {
+            add(&mut out.calls, quantity);
+            if kind.starts_with("VOICE_ONNET") {
+                add(&mut out.calls_onnet, quantity);
+            }
+            if let Some(egp) = charged {
+                add(&mut out.calls_egp, egp);
+            }
+        } else if kind.starts_with("SMS") {
+            add(&mut out.sms, quantity);
+        }
+    }
+    out.calls_egp = out.calls_egp.map(|e| (e * 100.0).round() / 100.0);
+    (out.calls.is_some() || out.sms.is_some()).then_some(out)
 }
 
 pub(crate) fn parse_flex_status(v: &Value) -> Option<FlexStatus> {
@@ -446,11 +541,26 @@ const FAKKA_CARDS: [(&str, f64, u32); 4] = [("26", 750.0, 10), ("19.5", 550.0, 7
 
 /// `plan` is the plan's display name. A Flex line's package is its plan ("Flex 100"):
 /// the flex bucket can be called something else, like "AFB Freeze Quota" while frozen.
+#[cfg(test)]
 pub(crate) fn parse_usage(
     report: &Value,
     owner_name: Option<String>,
     plan: Option<&str>,
     plan_ar: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Usage, FetchError> {
+    parse_usage_with(report, owner_name, plan, plan_ar, &[], &HashMap::new(), now)
+}
+
+/// [`parse_usage`], splitting a bucket that adds products together into them when the product
+/// inventory's `products` add up to it. `names_ar` has their Arabic names, by id.
+pub(crate) fn parse_usage_with(
+    report: &Value,
+    owner_name: Option<String>,
+    plan: Option<&str>,
+    plan_ar: Option<&str>,
+    products: &[ProductQuota],
+    names_ar: &HashMap<String, String>,
     now: DateTime<Utc>,
 ) -> Result<Usage, FetchError> {
     let items = report
@@ -459,7 +569,8 @@ pub(crate) fn parse_usage(
     let mut balance_egp = None;
     let mut owed_egp = 0.0;
     let mut tariff_name = None;
-    let mut bundles = Vec::new();
+    // Each bucket's bundles: one, or the products it adds together.
+    let mut groups: Vec<Vec<Bundle>> = Vec::new();
 
     for item in items {
         let kind_raw = item["@type"].as_str().unwrap_or_default().to_ascii_lowercase();
@@ -501,7 +612,10 @@ pub(crate) fn parse_usage(
             if total <= 0.0 {
                 continue;
             }
+            // MBs that can be used as minutes ("Megabytes to Minutes"): not internet.
+            let conversion = usage_type == "mbs_to_minutes";
             let kind = match kind_raw.as_str() {
+                _ if conversion => BundleKind::Other,
                 "data" => BundleKind::Data,
                 "flex" => BundleKind::Flex,
                 "voice" | "minutes" | "mins" | "onnet" | "offnet" => BundleKind::Minutes,
@@ -511,11 +625,12 @@ pub(crate) fn parse_usage(
                 _ => BundleKind::Other,
             };
             let valid = if balance["validFor"].is_object() { &balance["validFor"] } else { &bucket["validFor"] };
-            let named = bucket_name(bucket);
-            bundles.push(Bundle {
+            let named = if conversion { Some("Megabytes to minutes".to_string()) } else { bucket_name(bucket) };
+            let bundle = Bundle {
                 key: String::new(),
                 kind,
                 name_ar: match &named {
+                    _ if conversion => Some("تحويل الميجابايتس لدقائق".into()),
                     Some(name) => fakka_card_ar(name),
                     None => default_name_ar(kind, &kind_raw).map(str::to_string),
                 },
@@ -527,11 +642,14 @@ pub(crate) fn parse_usage(
                 expires_at: j::iso_datetime(&valid["endDateTime"]),
                 state: bucket_state(bucket),
                 settle_by: None,
-            });
+                parts: Vec::new(),
+            };
+            groups.push(split(&bundle, &bucket_products(bucket), products, names_ar).unwrap_or_else(|| vec![bundle]));
         }
     }
 
-    order_bundles(&mut bundles);
+    order_groups(&mut groups);
+    let mut bundles: Vec<Bundle> = groups.into_iter().flatten().collect();
     assign_keys(&mut bundles);
 
     // Package name: the tariff bucket, else the plan (Flex lines), else a bundle. The plan's
@@ -571,6 +689,7 @@ pub(crate) fn parse_usage(
         fetched_at: now,
         info: LineInfo::default(),
         payments: None,
+        consumption: None,
     })
 }
 
@@ -625,19 +744,226 @@ fn is_grace_counter(bucket: &Value) -> bool {
         .any(|s| s.eq_ignore_ascii_case("grace_flex"))
 }
 
-/// Prefers the bundle when a bucket lists several products (a bundle and its rollover),
-/// and drops suffixes like "(Flex inactive/Mass)".
-fn bucket_name(bucket: &Value) -> Option<String> {
-    let names: Vec<String> = match &bucket["product"] {
+/// The names of the products a bucket lists.
+fn bucket_products(bucket: &Value) -> Vec<String> {
+    match &bucket["product"] {
         Value::Array(items) => items.iter().filter_map(|p| j::text(&p["name"])).collect(),
         other => j::text(&other["name"]).or_else(|| j::text(&bucket["name"])).into_iter().collect(),
-    };
-    let pick = names.iter().find(|n| !n.to_ascii_lowercase().contains("rollover")).or(names.first())?;
-    let without_note = Regex::new(r"\s*\([^)]*\)\s*$").map(|re| re.replace(pick, "").into_owned()).unwrap_or_else(|_| pick.clone());
+    }
+}
+
+/// A bucket can list the plan's bundle with its extras (a rollover, an extra quota given with
+/// an upgrade); the bundle names it.
+fn bucket_name(bucket: &Value) -> Option<String> {
+    let names = bucket_products(bucket);
+    let pick = names
+        .iter()
+        .find(|n| !is_extra(n))
+        .or_else(|| names.iter().find(|n| !n.to_ascii_lowercase().contains("rollover")))
+        .or(names.first())?;
+    clean_name(pick)
+}
+
+/// Rollovers, upgrade quotas and gifts: what comes with a bundle, not the bundle.
+fn is_extra(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["rollover", "upgrade", "extra quota", "gift", "bonus"].iter().any(|w| name.contains(w))
+}
+
+/// Drops suffixes like "(Flex inactive/Mass)" and spaces dashes.
+fn clean_name(raw: &str) -> Option<String> {
+    let without_note = Regex::new(r"\s*\([^)]*\)\s*$").map(|re| re.replace(raw, "").into_owned()).unwrap_or_else(|_| raw.to_string());
     let spaced = Regex::new(r"\s*-\s*").map(|re| re.replace_all(&without_note, " - ").into_owned()).unwrap_or(without_note);
     let name = if spaced.contains('_') { humanize(&spaced) } else { spaced };
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     (!name.is_empty()).then_some(name)
+}
+
+/// One product's own quota in the product inventory (`pim/product`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProductQuota {
+    pub id: String,
+    /// `productSpecification.name`.
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub role: Role,
+    pub unit: Unit,
+    pub remaining: f64,
+    pub used: f64,
+    pub total: f64,
+    pub starts_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub frozen: bool,
+}
+
+/// What a product is to its bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// The plan's own bundle (`@type` "basic").
+    Plan,
+    /// What was left of the last cycle.
+    Rollover,
+    /// An extra quota: given with an upgrade, a gift.
+    Extra,
+}
+
+/// The quotas in a product inventory: "Data" terms in MB or GB, and Flexes. Not money, not
+/// "MBs_to_Minutes", not the `DataFlexes`/`VoiceFlexes` grace counters.
+pub(crate) fn parse_products(v: &Value) -> Vec<ProductQuota> {
+    let mut out = Vec::new();
+    for p in v.as_array().into_iter().flatten() {
+        for term in p["productTerm"].as_array().into_iter().flatten() {
+            let quota = &term["quota"];
+            let kind = j::text(&term["@type"]).or_else(|| j::text(&term["@baseType"])).unwrap_or_default();
+            let units = j::text(&quota["units"]).unwrap_or_default();
+            let (unit, factor) = unit_of(&units);
+            let wanted = match unit {
+                Unit::Mb | Unit::Gb => kind.eq_ignore_ascii_case("data"),
+                Unit::Flex => units.eq_ignore_ascii_case("flex") || units.eq_ignore_ascii_case("flexes"),
+                _ => false,
+            };
+            let (Some(remaining), Some(total)) = (j::num(&quota["amount"]), j::num(&quota["total"])) else { continue };
+            if !wanted || total <= 0.0 || remaining < 0.0 {
+                continue;
+            }
+            let used = j::num(&quota["consumed"]).unwrap_or(total - remaining).max(0.0);
+            let name = j::text(&p["productSpecification"]["name"]);
+            let description = j::text(&p["description"]);
+            let product_type = j::text(&p["@type"]).unwrap_or_default();
+            let rollover = [name.as_deref(), description.as_deref(), Some(product_type.as_str()), j::text(&term["name"]).as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.to_ascii_lowercase().contains("rollover"));
+            let role = if rollover {
+                Role::Rollover
+            } else if product_type.eq_ignore_ascii_case("basic") {
+                Role::Plan
+            } else {
+                Role::Extra
+            };
+            let valid = &term["validFor"];
+            let when = |v: &Value| j::epoch_ms(v).or_else(|| j::iso_datetime(v));
+            out.push(ProductQuota {
+                id: j::text(&p["id"]).or_else(|| j::text(&p["productOffering"]["id"])).or_else(|| name.clone()).unwrap_or_default(),
+                name,
+                description,
+                role,
+                unit,
+                remaining: remaining * factor,
+                used: used * factor,
+                total: total * factor,
+                starts_at: when(&valid["startDateTime"]),
+                expires_at: when(&valid["endDateTime"]),
+                frozen: j::text(&p["status"]).is_some_and(|s| s.eq_ignore_ascii_case("frozen")),
+            });
+        }
+    }
+    out
+}
+
+/// Product names by id, from the inventory read in Arabic, where Vodafone has them in Arabic.
+pub(crate) fn product_names_ar(v: &Value) -> HashMap<String, String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = j::text(&p["id"]).or_else(|| j::text(&p["productOffering"]["id"]))?;
+            let name = j::text(&p["productSpecification"]["name"]).or_else(|| j::text(&p["description"])).and_then(|n| format::arabic(&n))?;
+            Some((id, name))
+        })
+        .collect()
+}
+
+/// Whether the report has a bucket of this kind (its `@type`, as "data" or "flex").
+fn has_bucket(report: &Value, kind: &str) -> bool {
+    report.as_array().into_iter().flatten().any(|item| {
+        j::text(&item["@type"]).is_some_and(|t| t.eq_ignore_ascii_case(kind)) && item["bucket"].as_array().is_some_and(|b| !b.is_empty())
+    })
+}
+
+/// Whether a bucket of this kind adds several products together.
+fn merges_products(report: &Value, kind: &str) -> bool {
+    report.as_array().into_iter().flatten().any(|item| {
+        j::text(&item["@type"]).is_some_and(|t| t.eq_ignore_ascii_case(kind)) && item["bucket"].as_array().into_iter().flatten().any(|b| bucket_products(b).len() > 1)
+    })
+}
+
+/// The products a bucket adds together, when `products` has them: as many as it lists or
+/// fewer, whose quotas add up to its remaining and used amounts one way only. The plan's own
+/// comes first, with the bucket's name and kind; the rest are add-ons.
+fn split(bundle: &Bundle, listed: &[String], products: &[ProductQuota], names_ar: &HashMap<String, String>) -> Option<Vec<Bundle>> {
+    let data = |u: Unit| matches!(u, Unit::Mb | Unit::Gb);
+    let candidates: Vec<&ProductQuota> = products.iter().filter(|p| if data(bundle.unit) { data(p.unit) } else { p.unit == bundle.unit }).collect();
+    if listed.len() < 2 || candidates.len() < 2 || candidates.len() > 12 || !matches!(bundle.kind, BundleKind::Data | BundleKind::Flex | BundleKind::Addon) {
+        return None;
+    }
+    let in_unit = |x: f64, unit: Unit| match (unit, bundle.unit) {
+        (Unit::Gb, Unit::Mb) => x * 1024.0,
+        (Unit::Mb, Unit::Gb) => x / 1024.0,
+        _ => x,
+    };
+    let close = |a: f64, b: f64| (a - b).abs() <= (b.abs() * 0.005).max(1.0);
+    let mut found: Option<Vec<&ProductQuota>> = None;
+    for mask in 1u32..(1 << candidates.len()) {
+        let n = mask.count_ones() as usize;
+        if n < 2 || n > listed.len() {
+            continue;
+        }
+        let parts: Vec<&ProductQuota> = candidates.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, p)| *p).collect();
+        let remaining: f64 = parts.iter().map(|p| in_unit(p.remaining, p.unit)).sum();
+        let used: f64 = parts.iter().map(|p| in_unit(p.used, p.unit)).sum();
+        if close(remaining, bundle.remaining) && close(used, bundle.used()) {
+            if found.is_some() {
+                // Two ways to add up: unsure which, so it stays one bundle.
+                return None;
+            }
+            found = Some(parts);
+        }
+    }
+    let mut parts = found?;
+    let lead = parts.iter().position(|p| p.role == Role::Plan).or_else(|| {
+        parts.iter().enumerate().filter(|(_, p)| p.role != Role::Rollover).max_by(|a, b| a.1.total.total_cmp(&b.1.total)).map(|(i, _)| i)
+    })?;
+    let lead = parts.remove(lead);
+    let mut out = vec![Bundle {
+        total: in_unit(lead.total, lead.unit),
+        remaining: in_unit(lead.remaining, lead.unit),
+        name_ar: bundle.name_ar.clone().or_else(|| names_ar.get(&lead.id).cloned()),
+        starts_at: lead.starts_at.or(bundle.starts_at),
+        expires_at: lead.expires_at.or(bundle.expires_at),
+        ..bundle.clone()
+    }];
+    let flex = bundle.unit == Unit::Flex;
+    for p in parts {
+        let rollover = p.role == Role::Rollover;
+        let listed_name = listed.iter().find(|n| rollover && n.to_ascii_lowercase().contains("rollover")).and_then(|n| clean_name(n));
+        let name = listed_name
+            .or_else(|| p.name.as_deref().and_then(clean_name))
+            .or_else(|| p.description.as_deref().and_then(clean_name))
+            .unwrap_or_else(|| if rollover { "Rollover".into() } else { "Extra quota".into() });
+        let name_ar = names_ar.get(&p.id).cloned().or_else(|| {
+            Some(match (rollover, flex) {
+                (true, true) => "فليكسات مترحلة",
+                (true, false) => "ميجابايتس مترحلة",
+                (false, _) => "كمية إضافية",
+            }.to_string())
+        });
+        out.push(Bundle {
+            key: String::new(),
+            kind: BundleKind::Addon,
+            name,
+            name_ar,
+            unit: bundle.unit,
+            total: in_unit(p.total, p.unit),
+            remaining: in_unit(p.remaining, p.unit),
+            starts_at: p.starts_at.or(bundle.starts_at),
+            expires_at: p.expires_at.or(bundle.expires_at),
+            state: if p.frozen { BundleState::Frozen } else { BundleState::Active },
+            settle_by: None,
+            parts: Vec::new(),
+        });
+    }
+    Some(out)
 }
 
 fn product_name(bucket: &Value) -> Option<String> {
@@ -753,9 +1079,10 @@ mod tests {
         assert_eq!((main.unit, main.remaining, main.total), (Unit::Mb, 992.0, 4748.0));
         assert_eq!(main.expires_at.unwrap().to_rfc3339(), "2026-12-12T00:00:00+00:00");
         let names: Vec<_> = usage.bundles.iter().map(|b| b.name.as_str()).collect();
-        // ACP/RX, the refund cap and the flag counter are dropped.
-        assert_eq!(names, ["New Plus Bundle 98 LE - 4750Mega", "MI Minutes Conversion Optin"]);
-        assert_eq!(usage.bundles[1].unit, Unit::Mb);
+        // ACP/RX, the refund cap and the flag counter are dropped. MBs that can become minutes
+        // aren't internet.
+        assert_eq!(names, ["New Plus Bundle 98 LE - 4750Mega", "Megabytes to minutes"]);
+        assert_eq!((usage.bundles[1].unit, usage.bundles[1].kind), (Unit::Mb, BundleKind::Other));
     }
 
     #[test]
@@ -785,6 +1112,95 @@ mod tests {
         let usage = parse_usage(&grace, None, None, None, Utc::now()).unwrap();
         let g = usage.bundles.iter().find(|b| b.name == "Grace Flex").unwrap();
         assert_eq!((g.unit, g.remaining, g.total), (Unit::Flex, 50.0, 750.0));
+    }
+
+    #[test]
+    fn a_bucket_that_adds_extras_together_is_split_by_the_product_inventory() {
+        let report = fixture("vf_usage_parts.json");
+        let products = parse_products(&fixture("vf_products_mi.json"));
+        // Megabytes to Minutes isn't internet, and the toggles have no quota.
+        assert_eq!(products.iter().map(|p| (p.id.as_str(), p.role)).collect::<Vec<_>>(), [("MI_XC_ROLLOVER", Role::Rollover), ("467", Role::Extra), ("Plus_XC_98", Role::Plan)]);
+        assert_eq!(products[2].expires_at.unwrap().to_rfc3339(), "2026-12-29T00:00:00+00:00");
+
+        // Unsplit, the bucket is named for the plan's bundle, not the extra it lists first.
+        let usage = parse_usage(&report, None, None, None, Utc::now()).unwrap();
+        assert_eq!((usage.main().unwrap().name.as_str(), usage.main().unwrap().total), ("New Plus Bundle 98 LE - 4750Mega", 11500.0));
+
+        let names_ar = HashMap::from([("467".to_string(), "كمية إضافية مع ترقية الباقة".to_string())]);
+        let usage = parse_usage_with(&report, None, None, None, &products, &names_ar, Utc::now()).unwrap();
+        let rows: Vec<_> = usage.bundles.iter().map(|b| (b.key.as_str(), b.kind, b.remaining, b.total)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("new-plus-bundle-98-le-4750mega", BundleKind::Data, 4630.0, 4750.0),
+                ("plus-rollover", BundleKind::Addon, 500.0, 2000.0),
+                ("extra-quota-on-internet-bundle-upgrade", BundleKind::Addon, 4750.0, 4750.0),
+                ("megabytes-to-minutes", BundleKind::Other, 590.0, 600.0),
+            ]
+        );
+        // The plan's own stays the main quota, and the package; extras say what they are.
+        assert_eq!(usage.package_name.as_deref(), Some("New Plus Bundle 98 LE - 4750Mega"));
+        assert_eq!(usage.bundles[1].name_in(Lang::Ar), "ميجابايتس مترحلة");
+        assert_eq!(usage.bundles[2].name_in(Lang::Ar), "كمية إضافية مع ترقية الباقة");
+        // An extra without an end date ends with the bucket.
+        assert_eq!(usage.bundles[2].expires_at.unwrap().to_rfc3339(), "2026-12-29T00:00:00+00:00");
+        assert_eq!(usage.bundles[1].starts_at.unwrap().to_rfc3339(), "2026-11-01T00:00:00+00:00");
+
+        // Counts that don't add up leave the bucket as it is.
+        let mut off = fixture("vf_products_mi.json");
+        off[1]["productTerm"][0]["quota"]["amount"] = json!(4000);
+        let usage = parse_usage_with(&report, None, None, None, &parse_products(&off), &HashMap::new(), Utc::now()).unwrap();
+        assert_eq!((usage.bundles.len(), usage.main().unwrap().total), (2, 11500.0));
+        // So do two ways of adding up.
+        let mut twice = fixture("vf_products_mi.json");
+        twice.as_array_mut().unwrap().push(json!({"@type": "quota", "id": "468", "productSpecification": {"name": "Same Again"}, "productTerm": [{"@type": "Data", "quota": {"amount": 4750, "consumed": 0, "total": 4750, "units": "MB"}}]}));
+        let usage = parse_usage_with(&report, None, None, None, &parse_products(&twice), &HashMap::new(), Utc::now()).unwrap();
+        assert_eq!(usage.bundles.len(), 2);
+        // A bucket with one product has nothing to split.
+        let mut single = report.clone();
+        single[1]["bucket"][0]["product"].as_array_mut().unwrap().truncate(1);
+        assert!(!merges_products(&single, "data") && merges_products(&report, "data"));
+    }
+
+    #[test]
+    fn a_flex_bucket_splits_by_the_flex_page() {
+        // A Flex line given gift Flexes: the report adds them to the bundle.
+        let report = json!([
+            {"@type": "FLEX", "bucket": [{"usageType": "flex", "product": [{"id": "1", "name": "Flex 100"}, {"id": "2", "name": "Gift Flexes"}],
+                "bucketBalance": [{"@type": "Remaining", "remainingValue": {"amount": 3500, "units": "Flex"}, "validFor": {"endDateTime": "2026-12-20T00:00:00.000+0000"}}],
+                "bucketCounter": [{"@type": "Used", "value": {"amount": 2000, "units": "Flex"}}]}]}
+        ]);
+        let page = json!([
+            {"id": "Flex_2024_100", "productSpecification": {"name": "Flex 100"}, "status": "Active", "characteristic": [{"name": "isFlexTariff", "value": "Y"}],
+                "productTerm": [{"@type": "DataFlexes", "quota": {"amount": 0, "consumed": 0, "total": 0, "units": "DataFlexes"}}]},
+            {"id": "AFB_Flex5.0", "productSpecification": {"name": "Main Bundle"}, "status": "Active", "productTerm": [{"@type": "Flex", "name": "Units", "quota": {"amount": 3000, "consumed": 2000, "total": 5000, "units": "Flex"}}]},
+            {"id": "GIFT_500", "productSpecification": {"name": "Gift Flexes"}, "status": "Active", "productTerm": [{"@type": "Flex", "name": "Units", "quota": {"amount": 500, "consumed": 0, "total": 500, "units": "Flex"}}]}
+        ]);
+        let usage = parse_usage_with(&report, None, Some("Flex 100"), Some("فليكس ١٠٠"), &parse_products(&page), &HashMap::new(), Utc::now()).unwrap();
+        let rows: Vec<_> = usage.bundles.iter().map(|b| (b.name.as_str(), b.kind, b.remaining, b.total)).collect();
+        assert_eq!(rows, [("Flex 100", BundleKind::Flex, 3000.0, 5000.0), ("Gift Flexes", BundleKind::Addon, 500.0, 500.0)]);
+        // The plan's Arabic name stays the Flex bundle's.
+        assert_eq!(usage.main().unwrap().name_in(Lang::Ar), "فليكس ١٠٠");
+    }
+
+    #[test]
+    fn reads_what_was_used_on_calls() {
+        // A plain VOICE, as some lines get, and what it took from the balance.
+        let used = parse_consumption(&fixture("vf_consumption.json")).unwrap();
+        assert_eq!(used, Consumption { calls: Some(95.5), calls_onnet: None, calls_egp: Some(4.2), sms: Some(3.0) });
+        // Every network together, as the web app adds them; the internet's figure isn't read.
+        let detailed = json!([
+            {"type": "VOICE_NATIONAL", "usageCharacteristic": [{"name": "quantity", "value": "20"}], "ratedProductUsage": [{"taxIncludedRatingAmount": 0.5}]},
+            {"type": "MI", "usageCharacteristic": [{"name": "quantity", "value": "40960"}], "ratedProductUsage": [{"taxIncludedRatingAmount": 12.8}]},
+            {"type": "VOICE_ONNET", "usageCharacteristic": [{"name": "quantity", "value": "90"}], "ratedProductUsage": [{"taxIncludedRatingAmount": 6.3}]},
+            {"type": "VOICE_ONNET_EXTRA", "usageCharacteristic": [{"name": "quantity", "value": "10"}], "ratedProductUsage": [{"taxIncludedRatingAmount": 0}]},
+            {"type": "VOICE_XNET", "usageCharacteristic": [{"name": "quantity", "value": "30"}], "ratedProductUsage": [{"taxIncludedRatingAmount": 1.6}]},
+            {"type": "SMS_XNET", "usageCharacteristic": [{"name": "quantity", "value": "2"}], "ratedProductUsage": [{"taxIncludedRatingAmount": 0.14}]},
+            {"type": "SMS_INTERNATIONAL", "usageCharacteristic": [{"name": "quantity", "value": "1"}], "ratedProductUsage": [{"taxIncludedRatingAmount": 5}]}
+        ]);
+        assert_eq!(parse_consumption(&detailed), Some(Consumption { calls: Some(150.0), calls_onnet: Some(100.0), calls_egp: Some(8.4), sms: Some(3.0) }));
+        assert_eq!(parse_consumption(&json!([])), None);
+        assert_eq!(parse_consumption(&json!({"code": "1001"})), None);
     }
 
     #[test]
@@ -854,9 +1270,11 @@ mod tests {
         let usage = parse_usage(&report, None, Some("Flex 100"), Some("فليكس ١٠٠"), Utc::now()).unwrap();
         assert_eq!((usage.package_name.as_deref(), usage.package_name_ar.as_deref()), (Some("Flex 70"), None));
 
-        // Vodafone has no Arabic names for its bundles; unnamed ones use its Arabic wording.
+        // Vodafone has no Arabic names for its bundles; unnamed ones use its Arabic wording, and
+        // Megabytes to Minutes Klue's.
         let usage = parse_usage(&fixture("vf_usage_others.json"), None, Some("Worry Free 14 PT"), Some("ريح بالك ١٤ قرش"), Utc::now()).unwrap();
-        assert!(usage.bundles.iter().all(|b| b.name_ar.is_none()));
+        assert!(usage.bundles.iter().filter(|b| b.kind != BundleKind::Other).all(|b| b.name_ar.is_none()));
+        assert_eq!(usage.bundles[1].name_in(Lang::Ar), "تحويل الميجابايتس لدقائق");
         assert_eq!(usage.package_name_ar, None);
         assert_eq!(default_name_ar(BundleKind::Data, "data"), Some("موبايل انترنت"));
     }

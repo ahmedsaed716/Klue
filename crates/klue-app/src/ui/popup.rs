@@ -36,6 +36,7 @@ pub fn view(app: &App) -> El<'_> {
         .into_iter()
         .flat_map(|carrier| data.accounts_for(carrier))
         .map(|account| {
+            let account = ctx.app.snap.shown(account);
             let t = crate::assets::tile(account.carrier);
             let main = account.main_bundle();
             let low = account.main_alert_triggered();
@@ -69,7 +70,7 @@ pub fn view(app: &App) -> El<'_> {
                         Weight::ExtraBold,
                         if frozen { p.mu } else if low { p.danger } else { p.tx },
                     ),
-                    super::bar(m.remaining_pct() / 100.0, 4.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()),
+                    super::bundle_bar(m, 4.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()),
                 ]
                 .spacing(5)
                 .align_x(ctx.end())

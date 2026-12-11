@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Datelike, Local, Timelike, Utc};
 use klue_core::{
-    BundleKind, BundleState, Carrier, FetchError, LineType, Unit,
+    BundleKind, BundleState, Carrier, Consumption, FetchError, LineType, Unit,
     store::{Clock, Lang},
 };
 
@@ -162,6 +162,18 @@ pub fn date_range(from: DateTime<Utc>, to: DateTime<Utc>, lang: Lang) -> String 
     } else {
         format!("{} – {} {}", date_short(from, lang), date_short(to, lang), b.year())
     }
+}
+
+/// "Calls: 187 min", and what they took from the balance when they took anything.
+pub fn calls(c: &Consumption, lang: Lang) -> Option<String> {
+    let n = klue_core::format::grouped(c.calls?.ceil(), 0);
+    let cost = c.calls_egp.filter(|e| *e > 0.0).map(klue_core::format::money);
+    Some(match (lang == Lang::Ar, cost) {
+        (false, None) => format!("Calls: {n} min"),
+        (false, Some(m)) => format!("Calls: {n} min · {m} EGP"),
+        (true, None) => format!("المكالمات: {n} دقيقة"),
+        (true, Some(m)) => format!("المكالمات: {n} دقيقة · {m} جنيه"),
+    })
 }
 
 /// Under a balance: "Recharge 274.70 EGP + VAT to renew", or with VAT "Recharge 313.16 EGP to

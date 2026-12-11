@@ -128,6 +128,32 @@ impl History {
     }
 }
 
+/// Several bundles' samples added up, each in `unit`: at each time any of them has a sample,
+/// what each had at its latest sample then. A bundle records nothing when it hasn't changed,
+/// so its last sample still holds.
+pub fn sum(series: &[(&[Sample], crate::Unit)], unit: crate::Unit) -> Vec<Sample> {
+    let mut times: Vec<DateTime<Utc>> = series.iter().flat_map(|(s, _)| s.iter().map(|x| x.at)).collect();
+    times.sort();
+    times.dedup();
+    let mut at = vec![0usize; series.len()];
+    times
+        .into_iter()
+        .map(|t| {
+            let (mut remaining, mut total) = (0.0, 0.0);
+            for (i, (samples, from)) in series.iter().enumerate() {
+                while at[i] < samples.len() && samples[at[i]].at <= t {
+                    at[i] += 1;
+                }
+                if let Some(s) = at[i].checked_sub(1).map(|j| samples[j]) {
+                    remaining += crate::model::in_unit(s.remaining, *from, unit);
+                    total += crate::model::in_unit(s.total, *from, unit);
+                }
+            }
+            Sample { at: t, remaining, total }
+        })
+        .collect()
+}
+
 /// A sample as the chart reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -373,6 +399,7 @@ mod tests {
             expires_at: None,
             state: Default::default(),
             settle_by: None,
+            parts: Vec::new(),
         }
     }
 

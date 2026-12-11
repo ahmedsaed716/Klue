@@ -244,6 +244,11 @@ impl<'a> Ctx<'a> {
     pub fn meter(&self, fraction: f64, height: f32, color: Color) -> El<'a> {
         bar(fraction, height, color, self.p.sf, Some(self.p.dvs), self.rtl())
     }
+
+    /// [`meter`](Self::meter) for a bundle, in parts when it's consolidated.
+    pub fn bundle_meter(&self, b: &klue_core::Bundle, height: f32, color: Color) -> El<'a> {
+        bundle_bar(b, height, color, self.p.sf, Some(self.p.dvs), self.rtl())
+    }
 }
 
 /// Recolour a monochrome SVG.
@@ -276,6 +281,27 @@ pub fn bar<'a>(fraction: f64, height: f32, color: Color, track: Color, outline: 
             s
         })
         .into()
+}
+
+/// A bundle's bar. A consolidated one shows each part's share in turn: the bundle's own in
+/// `color`, what adds to it in brighter shades of it.
+pub fn bundle_bar<'a>(b: &klue_core::Bundle, height: f32, color: Color, track: Color, outline: Option<Color>, rtl: bool) -> El<'a> {
+    if b.parts.len() < 2 || b.total <= 0.0 {
+        return bar(b.remaining_pct() / 100.0, height, color, track, outline, rtl);
+    }
+    let mut ends = Vec::with_capacity(b.parts.len());
+    let mut sum = 0.0;
+    for p in &b.parts {
+        sum += p.remaining.max(0.0);
+        ends.push((sum / b.total).clamp(0.0, 1.0));
+    }
+    // Longest first, so each part's share shows past the ones before it.
+    let mut layers = vec![bar(0.0, height, color, track, outline, rtl)];
+    for (i, end) in ends.iter().enumerate().rev().filter(|(_, end)| **end > 0.0) {
+        let shade = if i == 0 { color } else { theme::brighter(color, i) };
+        layers.push(bar(*end, height, shade, Color::TRANSPARENT, None, rtl));
+    }
+    iced::widget::Stack::with_children(layers).width(Length::Fill).height(height).into()
 }
 
 pub fn hline<'a>(color: Color, thickness: f32) -> El<'a> {

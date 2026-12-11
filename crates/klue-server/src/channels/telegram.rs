@@ -84,7 +84,7 @@ fn lines_of(state: &State, chat: i64) -> Option<Lines> {
 /// The lines a chat sees, archived ones left out.
 fn visible(state: &State, chat: i64) -> Vec<Account> {
     let lines = lines_of(state, chat).unwrap_or(Lines(Some(Vec::new())));
-    let data = state.engine.snapshot().data;
+    let data = super::shown_data(state);
     lines.pick(&data.accounts).into_iter().cloned().collect()
 }
 
@@ -188,7 +188,7 @@ fn footer(look: &Look) -> String {
 
 /// The keyboard under the chat: Home, the report, and each carrier with lines it sees.
 fn menu(state: &State, lang: Lang, chat: i64) -> Value {
-    let data = state.engine.snapshot().data;
+    let data = super::shown_data(state);
     let lines = lines_of(state, chat).unwrap_or_default();
     let carriers: Vec<Value> = data.carriers().into_iter().filter(|c| data.accounts_for(*c).any(|a| lines.covers(&a.id))).map(|c| json!({ "text": words::carrier_name(c, lang) })).collect();
     let mut rows = vec![vec![json!({ "text": home_button(lang) }), json!({ "text": report_button(lang) })]];
@@ -352,7 +352,7 @@ async fn photo(api: &Api, chat: i64, png: Vec<u8>, caption: String, buttons: Opt
 async fn send_home(state: &Arc<State>, api: &Api, chat: i64, tab: Option<&str>) -> Result<(), String> {
     let look = super::look(state, None);
     let lang = look.lang;
-    let data = state.engine.snapshot().data;
+    let data = super::shown_data(state);
     let lines = lines_of(state, chat).unwrap_or(Lines(Some(Vec::new())));
     let all_groups = data.groups();
     // The tabs with a card this chat sees, and of each, only those cards.
@@ -406,7 +406,7 @@ async fn send_home(state: &Arc<State>, api: &Api, chat: i64, tab: Option<&str>) 
 async fn send_carrier(state: &Arc<State>, api: &Api, chat: i64, carrier: Carrier) -> Result<(), String> {
     let look = super::look(state, None);
     let lang = look.lang;
-    let data = state.engine.snapshot().data;
+    let data = super::shown_data(state);
     let shared = lines_of(state, chat).unwrap_or(Lines(Some(Vec::new())));
     let lines: Vec<&Account> = data.accounts_for(carrier).filter(|a| shared.covers(&a.id)).collect();
     let name = words::carrier_name(carrier, lang);
@@ -429,7 +429,7 @@ async fn send_carrier(state: &Arc<State>, api: &Api, chat: i64, carrier: Carrier
 /// A line in full: a picture of it, the facts, and buttons for its graphs and a check.
 async fn send_line(state: &Arc<State>, api: &Api, chat: i64, id: &str) -> Result<(), String> {
     let look = super::look(state, None);
-    let Some(account) = state.engine.snapshot().data.account(id).cloned() else { return Ok(()) };
+    let Some(account) = super::shown_data(state).account(id).cloned() else { return Ok(()) };
     let (a, l) = (account.clone(), look.clone());
     let png = tokio::task::spawn_blocking(move || klue_report::line_png(&a, &l)).await.ok().flatten().ok_or("couldn't draw the line")?;
     let caption = line_caption(&text::facts(&account, &look), &look);
@@ -465,6 +465,9 @@ pub fn line_caption(f: &LineFacts, look: &Look) -> String {
     }
     if let Some(recharge) = &f.recharge {
         s.push_str(&format!("\n{}", html(recharge)));
+    }
+    if let Some(calls) = &f.calls {
+        s.push_str(&format!("\n{}", html(calls)));
     }
     if !f.others.is_empty() {
         s.push_str(&format!("\n\n<b>{}</b>", words::pick(lang, "Other bundles", "باقات أخرى")));
@@ -525,7 +528,7 @@ fn truncate(s: String) -> String {
 
 async fn send_graph(state: &Arc<State>, api: &Api, chat: i64, id: &str) -> Result<(), String> {
     let look = super::look(state, None);
-    let Some(account) = state.engine.snapshot().data.account(id).cloned() else { return Ok(()) };
+    let Some(account) = super::shown_data(state).account(id).cloned() else { return Ok(()) };
     let (a, l) = (account.clone(), look.clone());
     let Some(png) = tokio::task::spawn_blocking(move || klue_report::usage_png(&a, None, &l)).await.ok().flatten() else {
         let none = words::pick(look.lang, "There's nothing to draw yet.", "لا يوجد ما يُرسم بعد.");

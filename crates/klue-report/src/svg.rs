@@ -186,6 +186,27 @@ impl Svg {
         }
     }
 
+    /// A bundle's bar. A consolidated one shows each part's share in turn: the bundle's own in
+    /// `fill`, what adds to it in brighter shades of it.
+    pub fn bundle_bar(&mut self, a: Area, b: &klue_core::Bundle, fill: &str, track: &str) {
+        if b.parts.len() < 2 || b.total <= 0.0 {
+            return self.bar(a, b.remaining_pct() / 100.0, fill, track);
+        }
+        let mut ends = Vec::with_capacity(b.parts.len());
+        let mut sum = 0.0;
+        for p in &b.parts {
+            sum += p.remaining.max(0.0);
+            ends.push((sum / b.total).clamp(0.0, 1.0));
+        }
+        self.bar(a, 0.0, fill, track);
+        // Longest first, so each part's share shows past the ones before it.
+        for (i, end) in ends.iter().enumerate().rev().filter(|(_, end)| **end > 0.0) {
+            let shade = if i == 0 { fill.to_string() } else { brighter(fill, i) };
+            let filled = (a.w * *end as f32).max(a.h);
+            self.rect(a.x, a.y, filled, a.h, a.h / 2.0, &shade);
+        }
+    }
+
     /// An embedded image (a data URI) in a box from the line's start.
     pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, href: &str) {
         let x = self.bx(x, w);
@@ -260,4 +281,13 @@ impl Svg {
             self.out
         )
     }
+}
+
+/// A brighter shade of a `#rrggbb` colour: what adds to a consolidated bundle, the `n`th part
+/// after the bundle's own a little brighter each time. Like the app's.
+pub(crate) fn brighter(hex: &str, n: usize) -> String {
+    let t = (0.22 + 0.14 * n.saturating_sub(1) as f32).min(0.6);
+    let channel = |i: usize| u8::from_str_radix(hex.get(1 + i * 2..3 + i * 2).unwrap_or("00"), 16).unwrap_or(0);
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * t).round() as u8;
+    format!("#{:02X}{:02X}{:02X}", mix(channel(0)), mix(channel(1)), mix(channel(2)))
 }

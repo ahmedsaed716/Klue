@@ -288,6 +288,7 @@ mod tests {
             expires_at: None,
             state: Default::default(),
             settle_by: None,
+            parts: Vec::new(),
         };
         a.usage = Some(Usage {
             owner_name: Some("A. Customer".into()),
@@ -302,6 +303,7 @@ mod tests {
             fetched_at: at,
             info: Default::default(),
             payments: None,
+            consumption: None,
         });
         a.history.record(at, &[bundle]);
         a

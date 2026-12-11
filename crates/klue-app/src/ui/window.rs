@@ -302,7 +302,7 @@ fn tabs<'a>(ctx: &Ctx<'a>) -> El<'a> {
     let app = ctx.app;
     let current = app.current().map(|a| a.id.clone());
     let shown = app.shown_carrier();
-    let accounts: Vec<&'a Account> = shown.into_iter().flat_map(|carrier| app.snap.data.accounts_for(carrier)).collect();
+    let accounts: Vec<&'a Account> = shown.into_iter().flat_map(|carrier| app.snap.data.accounts_for(carrier)).map(|a| app.snap.shown(a)).collect();
     let mut items: Vec<El<'a>> = accounts
         .iter()
         .enumerate()

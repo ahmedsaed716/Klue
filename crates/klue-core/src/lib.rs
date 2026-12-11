@@ -15,4 +15,4 @@ pub mod transfer;
 pub mod update;
 
 pub use error::FetchError;
-pub use model::{Bundle, BundleKind, BundleState, Carrier, LineType, Unit, Usage};
+pub use model::{Bundle, BundleKind, BundleState, Carrier, Consumption, LineType, Unit, Usage};

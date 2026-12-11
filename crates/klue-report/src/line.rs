@@ -90,8 +90,13 @@ pub(crate) fn main_panel(svg: &mut Svg, x: f32, y: f32, w: f32, account: &Accoun
     if let Some(speed) = usage.and_then(|u| u.info.speed.as_ref()) {
         under.push(words::speed(speed.down_kbps, lang));
     }
+    // What a consolidated bundle adds up.
+    if b.parts.len() > 1 {
+        under.push(format!("+ {}", b.parts[1..].iter().map(|p| p.name_in(lang)).collect::<Vec<_>>().join(" + ")));
+    }
     if !under.is_empty() {
-        svg.text(x + pad, y + 74.0, &under.join(" · "), font(13.0, 400, MUTED), Align::Start);
+        let f = font(13.0, 400, MUTED);
+        svg.text(x + pad, y + 74.0, &svg.fit(&under.join(" · "), f, w - pad * 2.0), f, Align::Start);
     }
 
     let color = if s.dim { MUTED } else if s.low { DANGER } else { INK };
@@ -109,7 +114,7 @@ pub(crate) fn main_panel(svg: &mut Svg, x: f32, y: f32, w: f32, account: &Accoun
     let bar_y = base + 16.0;
     let bar_w = w - pad * 2.0;
     let fill = if s.dim { GREY_BAR } else if s.low { DANGER } else { YELLOW };
-    svg.bar(area(x + pad, bar_y, bar_w, 10.0), b.remaining_pct() / 100.0, fill, SURFACE);
+    svg.bundle_bar(area(x + pad, bar_y, bar_w, 10.0), b, fill, SURFACE);
     let alert = account.alert_for(b, true);
     let levels = alert.highest_first(b);
     if alert.enabled && b.total > 0.0 {
@@ -135,8 +140,10 @@ pub(crate) fn facts(svg: &mut Svg, x: f32, y: f32, w: f32, account: &Account, lo
     let usage = account.usage.as_ref();
     let owed = usage.and_then(|u| u.owed(look.vat_included));
     let needed = usage.and_then(|u| u.recharge_needed());
-    // Room for what's owed and what renewing takes, under the balance.
-    let h = if owed.is_some() && needed.is_some() { 110.0 } else { 92.0 };
+    let calls = usage.and_then(|u| u.consumption.as_ref()).and_then(|c| words::calls(c, lang));
+    // Room for what's owed and what renewing takes under the balance, and the calls under the
+    // renewal.
+    let h = if (owed.is_some() && needed.is_some()) || calls.is_some() { 110.0 } else { 92.0 };
     let gap = 12.0;
     let half = (w - gap) / 2.0;
     let caps = font(11.0, 700, MUTED);
@@ -150,6 +157,10 @@ pub(crate) fn facts(svg: &mut Svg, x: f32, y: f32, w: f32, account: &Account, lo
             svg.text(x + pad, y + 75.0, &words::in_days(at, look.now, lang), font(13.0, 600, YELLOW_INK), Align::Start);
         }
         None => svg.text(x + pad, y + 56.0, "—", font(16.0, 800, MUTED), Align::Start),
+    }
+    if let Some(calls) = &calls {
+        let f = font(12.0, 600, MUTED);
+        svg.text(x + pad, y + 97.0, &svg.fit(calls, f, half - pad * 2.0), f, Align::Start);
     }
 
     let bx = x + half + gap;
@@ -208,7 +219,7 @@ pub(crate) fn others(svg: &mut Svg, x: f32, y: f32, w: f32, account: &Account, l
         let of_w = svg.width(&of, quiet);
         svg.text(x + w - pad, ry + 21.0, &of, quiet, Align::End);
         svg.text(x + w - pad - of_w, ry + 21.0, &left, strong, Align::End);
-        svg.bar(area(x + w - pad - 150.0, ry + 31.0, 150.0, 5.0), b.remaining_pct() / 100.0, if low { DANGER } else { YELLOW }, SURFACE);
+        svg.bundle_bar(area(x + w - pad - 150.0, ry + 31.0, 150.0, 5.0), b, if low { DANGER } else { YELLOW }, SURFACE);
     }
     h
 }

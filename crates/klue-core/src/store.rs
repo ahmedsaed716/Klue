@@ -105,6 +105,9 @@ pub struct Settings {
     pub accepted_disclaimer: Option<String>,
     /// Recharge amounts with VAT (what's paid at the counter) instead of the carriers' prices.
     pub vat_included: bool,
+    /// Related bundles shown as one: add-ons, rollovers and gifts with the bundle they add to
+    /// ([`Usage::consolidated`]).
+    pub consolidate: bool,
 }
 
 impl Default for Settings {
@@ -121,6 +124,7 @@ impl Default for Settings {
             skipped_update: None,
             accepted_disclaimer: None,
             vat_included: false,
+            consolidate: true,
         }
     }
 }
@@ -431,6 +435,24 @@ impl Account {
     /// The alert for a bundle, or the default (on for the main quota, off otherwise).
     pub fn alert_for(&self, bundle: &Bundle, is_main: bool) -> BundleAlert {
         self.alerts.bundles.get(&bundle.key).cloned().unwrap_or_else(|| BundleAlert::default_for(bundle, is_main))
+    }
+
+    /// The line with related bundles consolidated ([`Usage::consolidated`]); a consolidated
+    /// bundle's history adds its parts' up. `None` when nothing joins anything.
+    pub fn consolidated(&self) -> Option<Account> {
+        let raw = self.usage.as_ref()?;
+        let usage = raw.consolidated()?;
+        let mut out = self.clone();
+        for b in usage.bundles.iter().filter(|b| !b.parts.is_empty()) {
+            let series: Vec<(&[crate::history::Sample], Unit)> = b
+                .parts
+                .iter()
+                .map(|p| (self.history.samples(&p.key), raw.bundles.iter().find(|r| r.key == p.key).map_or(b.unit, |r| r.unit)))
+                .collect();
+            out.history.bundles.insert(b.key.clone(), crate::history::sum(&series, b.unit));
+        }
+        out.usage = Some(usage);
+        Some(out)
     }
 
     /// The main quota (the user's pick, or the default).
@@ -961,6 +983,31 @@ impl AppData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_consolidated_bundles_history_adds_up_its_parts() {
+        use crate::{BundleKind, BundleState, history::Sample, model::LineInfo};
+        let bundle = |key: &str, kind, unit, total, remaining| Bundle {
+            key: key.into(), kind, name: key.into(), name_ar: None, unit, total, remaining, starts_at: None, expires_at: None, state: BundleState::Active, settle_by: None, parts: Vec::new(),
+        };
+        let mut a = Account::new(Carrier::We, LineType::Landline, "0223456789".into());
+        a.usage = Some(Usage {
+            owner_name: None, package_name: None, package_name_ar: None, balance_egp: None, owed_egp: None, renewal_egp: None,
+            bundles: vec![bundle("super", BundleKind::Data, Unit::Gb, 140.0, 90.0), bundle("topup", BundleKind::Addon, Unit::Mb, 5120.0, 2048.0)],
+            subscribed_at: None, renews_at: None, fetched_at: Utc::now(), info: LineInfo::default(), payments: None, consumption: None,
+        });
+        let now = Utc::now();
+        let at = |h: i64| now - chrono::Duration::hours(10 - h);
+        a.history.bundles.insert("super".into(), vec![Sample { at: at(0), remaining: 100.0, total: 140.0 }, Sample { at: at(2), remaining: 90.0, total: 140.0 }]);
+        // The top-up came later, and recorded nothing when it hadn't changed.
+        a.history.bundles.insert("topup".into(), vec![Sample { at: at(1), remaining: 5120.0, total: 5120.0 }, Sample { at: at(2), remaining: 2048.0, total: 5120.0 }]);
+        let shown = a.consolidated().unwrap();
+        let samples: Vec<_> = shown.history.samples("super").iter().map(|s| (s.remaining, s.total)).collect();
+        assert_eq!(samples, [(100.0, 140.0), (105.0, 145.0), (92.0, 145.0)]);
+        // The stored line is untouched.
+        assert_eq!(a.history.samples("super").len(), 2);
+        assert_eq!(a.usage.as_ref().unwrap().bundles.len(), 2);
+    }
     use crate::BundleKind;
 
     fn bundle(total: f64, remaining: f64) -> Bundle {
@@ -976,6 +1023,7 @@ mod tests {
             expires_at: None,
             state: Default::default(),
             settle_by: None,
+            parts: Vec::new(),
         }
     }
 
@@ -1255,6 +1303,7 @@ mod tests {
             fetched_at: Utc::now(),
             info: Default::default(),
             payments: None,
+            consumption: None,
         }
     }
 

@@ -38,6 +38,8 @@ pub struct LineFacts {
     pub balance: Option<String>,
     /// "Recharge 145.65 EGP + VAT to renew", when the package's price is known.
     pub recharge: Option<String>,
+    /// "Calls: 187 min", where the carrier counts it.
+    pub calls: Option<String>,
     /// When it was last checked, "09:42".
     pub checked: Option<String>,
     pub failing: bool,
@@ -77,6 +79,7 @@ pub fn facts(account: &Account, look: &Look) -> LineFacts {
         renews: usage.and_then(|u| u.renews_at).map(|at| (words::date_long(at, lang), words::in_days(at, look.now, lang))),
         balance: usage.and_then(|u| u.balance_egp).map(|b| amount(b, Unit::Egp, lang)),
         recharge: usage.and_then(|u| u.recharge_needed()).map(|n| words::recharge(n, look.vat_included, false, lang)),
+        calls: usage.and_then(|u| u.consumption.as_ref()).and_then(|c| words::calls(c, lang)),
         checked: account.updated_at().map(|at| checked(at, look)),
         failing: account.last_error.is_some(),
         problem: account.last_error.as_ref().map(|e| words::refresh_failed(e, account.last_attempt, look.now, look.clock, lang)),
