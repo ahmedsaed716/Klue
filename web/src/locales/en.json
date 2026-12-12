@@ -531,6 +531,8 @@
     "busiestDay": "Busiest Day",
     "busiestHour": "Busiest Hour",
     "ofTheDayAllTold": "Of the day, all told",
+    "less": "Less",
+    "more": "More",
     "cycleRetentionNote": "A cycle starts when Klue sees the bundle renew or grow. Hours are kept for about 13 months, days for good.",
     "graphCaption": "Each dot is a refresh. Hover over the graph for the exact time and amounts.",
     "notEnoughGraphTitle": "Not enough refreshes for a graph yet",

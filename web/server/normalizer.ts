@@ -416,20 +416,25 @@ function buildUsageHistory(
       used: round3(dayTotals.get(date) ?? 0),
     }));
 
-    // Flatten last 2 days of hourly usage (up to 48 hours)
+    // Flatten hourly usage across up to 45 recorded days (for Cycles/Months 24xN heatmap + recent hourly view)
     const hourly: HourlyUsagePoint[] = [];
-    for (const date of sortedDates.slice(-2)) {
+    const recentDates = sortedDates.slice(-45);
+    const lastTwoStart = Math.max(0, recentDates.length - 2);
+    recentDates.forEach((date, idx) => {
       const hrs = hourTotals.get(date);
-      if (!hrs) continue;
+      if (!hrs) return;
+      const includeZeros = idx >= lastTwoStart;
       for (let h = 0; h < 24; h++) {
-        hourly.push({
-          date,
-          hour: h,
-          label: `${String(h).padStart(2, '0')}:00`,
-          used: round3(hrs[h]),
-        });
+        if (includeZeros || hrs[h] > 0) {
+          hourly.push({
+            date,
+            hour: h,
+            label: `${String(h).padStart(2, '0')}:00`,
+            used: round3(hrs[h]),
+          });
+        }
       }
-    }
+    });
 
     // Aggregate monthly totals across all recorded days
     const monthTotals = new Map<string, number>();

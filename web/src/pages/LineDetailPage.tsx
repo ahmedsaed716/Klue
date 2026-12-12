@@ -138,6 +138,11 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
   const [usageTab, setUsageTab] = useState<UsageViewTab>('cycle');
   const [granularity, setGranularity] = useState<CycleGranularity>('hours');
   const [selectedPeriodIdx, setSelectedPeriodIdx] = useState<number>(-1); // -1 = latest
+  const [hoveredHeatCell, setHoveredHeatCell] = useState<{
+    date: string;
+    hour: number;
+    used: number;
+  } | null>(null);
   const [selectedBundleKey, setSelectedBundleKey] = useState<string>('');
   const [addOpen, setAddOpen] = useState(false);
   const [editingLine, setEditingLine] = useState<NormalizedLine | null>(null);
@@ -517,6 +522,18 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       value: useMbScale ? Math.round(b.value * 1024) : Math.round(b.value * 100) / 100,
     }));
 
+    // Build 24-row x calendarDays heatmap lookup for Cycles/Months + Hours view
+    const heatMapLookup = new Map<string, number>();
+    let heatMax = 0;
+    for (const h of periodHourly) {
+      if (h.used > 0) {
+        const k = `${h.date}:${h.hour}`;
+        const v = Math.round(((heatMapLookup.get(k) ?? 0) + h.used) * 1000) / 1000;
+        heatMapLookup.set(k, v);
+        if (v > heatMax) heatMax = v;
+      }
+    }
+
     const hasThisCycleGraph =
       activeSamples.length >= 2 ||
       (granularity === 'hours' ? usedHourlySeries.length >= 1 : usedDailySeries.length >= 2);
@@ -539,6 +556,9 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       periodPerDay,
       busiestDay,
       busiestHourRange,
+      calendarDays,
+      heatMapLookup,
+      heatMax,
       periodBreakdown,
       useMbScale,
       hasThisCycleGraph,
@@ -1768,59 +1788,194 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               </div>
             </div>
 
-            {/* Bottom Breakdown Bar Chart: USED PER DAY / HOUR (auto MB/GB scale) */}
-            {usageMetrics.periodBreakdown.some((b) => b.value > 0) && (
-              <div className="space-y-1.5">
-                <div
-                  className="text-[10px] font-bold uppercase tracking-wider"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {granularity === 'days'
-                    ? t('lineDetail.usedPerDay', {
-                        unit: usageMetrics.useMbScale ? t('units.mb') : unitLabel,
-                      })
-                    : t('lineDetail.usedPerHour', {
-                        unit: usageMetrics.useMbScale ? t('units.mb') : unitLabel,
-                      })}
-                </div>
-                <div className="h-36 w-full" dir="ltr">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={usageMetrics.periodBreakdown} barSize={16}>
-                      <CartesianGrid
-                        strokeDasharray="3 3"
-                        vertical={false}
-                        stroke="var(--chart-grid)"
-                      />
-                      <XAxis
-                        dataKey="label"
-                        tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
-                        axisLine={false}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={42}
-                      />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: 'var(--bg-card)',
-                          borderColor: 'var(--border-default)',
-                          borderRadius: '10px',
+            {/* Bottom Breakdown: Daily BarChart (Days) OR 24xN Hourly Heatmap Grid (Hours) */}
+            {granularity === 'hours' ? (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    className="text-[10px] font-bold uppercase tracking-wider"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {t('lineDetail.usedPerHour', { unit: unitLabel })}
+                  </div>
+                  <div
+                    className="flex items-center gap-1.5 text-[10px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {hoveredHeatCell ? (
+                      <span
+                        className="rounded px-2 py-0.5 font-semibold"
+                        style={{
+                          backgroundColor: 'var(--bg-raised)',
                           color: 'var(--text-primary)',
-                          fontSize: '12px',
                         }}
-                        formatter={(v: number) => [
-                          `${formatNumber(v)} ${usageMetrics.useMbScale ? t('units.mb') : unitLabel}`,
-                          t('card.used'),
-                        ]}
-                      />
-                      <Bar dataKey="value" fill="var(--chart-primary)" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                        dir="ltr"
+                      >
+                        {formatDate(hoveredHeatCell.date, lang)} ·{' '}
+                        {String(hoveredHeatCell.hour).padStart(2, '0')}:00–
+                        {String((hoveredHeatCell.hour + 1) % 24).padStart(2, '0')}:00 ·{' '}
+                        {formatRateAmount(
+                          hoveredHeatCell.used,
+                          mainQuota?.unit ?? 'gb',
+                          unitLabel,
+                          t('units.mb'),
+                        )}
+                      </span>
+                    ) : (
+                      <>
+                        <span>{t('lineDetail.less')}</span>
+                        {[0, 0.25, 0.5, 0.75, 1].map((op, i) => (
+                          <span
+                            key={i}
+                            className="inline-block h-2.5 w-2.5 rounded-[2px]"
+                            style={{
+                              backgroundColor: op === 0 ? 'var(--bg-raised)' : 'var(--chart-primary)',
+                              opacity: op === 0 ? 1 : op,
+                              border: op === 0 ? '1px solid var(--border-default)' : undefined,
+                            }}
+                          />
+                        ))}
+                        <span>{t('lineDetail.more')}</span>
+                      </>
+                    )}
+                  </div>
                 </div>
+
+                {/* 24-row x N-day Heatmap Grid */}
+                {usageMetrics.calendarDays.length > 0 && (
+                  <div className="overflow-x-auto" dir="ltr">
+                    <div className="min-w-[460px]">
+                      <div className="flex gap-2">
+                        {/* Left Y-axis labels (00:00, 06:00, 12:00, 18:00) */}
+                        <div
+                          className="flex w-10 shrink-0 flex-col justify-between py-0.5 text-end font-mono text-[10px]"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <span>00:00</span>
+                          <span>06:00</span>
+                          <span>12:00</span>
+                          <span>18:00</span>
+                        </div>
+
+                        {/* 24 rows x N columns matrix */}
+                        <div
+                          className="flex-1 overflow-hidden rounded-lg"
+                          style={{ border: '1px solid var(--border-default)' }}
+                          onMouseLeave={() => setHoveredHeatCell(null)}
+                        >
+                          {Array.from({ length: 24 }, (_, hr) => (
+                            <div
+                              key={hr}
+                              className="grid"
+                              style={{
+                                gridTemplateColumns: `repeat(${usageMetrics.calendarDays.length}, minmax(0, 1fr))`,
+                              }}
+                            >
+                              {usageMetrics.calendarDays.map((day) => {
+                                const val =
+                                  usageMetrics.heatMapLookup.get(`${day.date}:${hr}`) ?? 0;
+                                const ratio =
+                                  val > 0 && usageMetrics.heatMax > 0
+                                    ? Math.max(0.22, Math.min(1, val / usageMetrics.heatMax))
+                                    : 0;
+                                return (
+                                  <div
+                                    key={`${day.date}-${hr}`}
+                                    onMouseEnter={() =>
+                                      setHoveredHeatCell({ date: day.date, hour: hr, used: val })
+                                    }
+                                    className="h-[7px] transition-opacity"
+                                    style={{
+                                      backgroundColor:
+                                        ratio > 0 ? 'var(--chart-primary)' : 'var(--bg-raised)',
+                                      opacity: ratio > 0 ? ratio : 0.65,
+                                      borderRight: '1px solid var(--bg-card)',
+                                      borderBottom:
+                                        hr % 6 === 5
+                                          ? '1px solid var(--border-default)'
+                                          : '1px solid var(--bg-card)',
+                                    }}
+                                  />
+                                );
+                              })}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Bottom Day Labels aligned under columns */}
+                      <div
+                        className="mt-1.5 grid ps-12 text-center font-mono text-[10px]"
+                        style={{
+                          gridTemplateColumns: `repeat(${usageMetrics.calendarDays.length}, minmax(0, 1fr))`,
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        {usageMetrics.calendarDays.map((day, i) => (
+                          <span key={day.date} className="truncate">
+                            {usageMetrics.calendarDays.length > 20 &&
+                            i > 0 &&
+                            i < usageMetrics.calendarDays.length - 1 &&
+                            i % 2 === 1
+                              ? ''
+                              : day.label}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
+            ) : (
+              usageMetrics.periodBreakdown.some((b) => b.value > 0) && (
+                <div className="space-y-1.5">
+                  <div
+                    className="text-[10px] font-bold uppercase tracking-wider"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {t('lineDetail.usedPerDay', {
+                      unit: usageMetrics.useMbScale ? t('units.mb') : unitLabel,
+                    })}
+                  </div>
+                  <div className="h-36 w-full" dir="ltr">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={usageMetrics.periodBreakdown} barSize={16}>
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          vertical={false}
+                          stroke="var(--chart-grid)"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={42}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: 'var(--bg-card)',
+                            borderColor: 'var(--border-default)',
+                            borderRadius: '10px',
+                            color: 'var(--text-primary)',
+                            fontSize: '12px',
+                          }}
+                          formatter={(v: number) => [
+                            `${formatNumber(v)} ${usageMetrics.useMbScale ? t('units.mb') : unitLabel}`,
+                            t('card.used'),
+                          ]}
+                        />
+                        <Bar dataKey="value" fill="var(--chart-primary)" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )
             )}
 
             <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
