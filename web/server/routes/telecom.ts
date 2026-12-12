@@ -26,6 +26,8 @@ import {
   type RawKlueSync,
   type RawKlueUsage,
 } from '../normalizer.js';
+import { CarrierFetchError } from '../engine/http.js';
+import type { NativeTelecomEngine } from '../engine/nativeEngine.js';
 
 interface RawKlueServerSettings {
   name: string;
@@ -42,9 +44,14 @@ interface RawKlueServerSettings {
   secrets: string[];
 }
 
-export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router {
+export function createTelecomRouter(
+  config: PortalConfig,
+  db: PortalDb,
+  nativeEngine?: NativeTelecomEngine,
+): Router {
   const router = Router();
   const { requireAuth, requirePermission } = createAuthMiddleware(config, db);
+  const isNative = config.engineMode === 'native' && Boolean(nativeEngine);
 
   function getClient(): {
     client: KlueClient | null;
@@ -65,7 +72,21 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     return { client, host: endpoint.baseUrl.host, envManaged, conn };
   }
 
-  function handleKlueError(res: Response, err: unknown): void {
+  function handleError(res: Response, err: unknown): void {
+    if (err instanceof CarrierFetchError) {
+      const status =
+        err.type === 'invalid_number' || err.type === 'unsupported'
+          ? 400
+          : err.type === 'already_added'
+            ? 409
+            : 422;
+      res.status(status).json({
+        error: err.message,
+        code: err.type,
+        detail: err.toRaw(),
+      });
+      return;
+    }
     if (err instanceof KlueClientError) {
       res.status(err.statusCode).json({
         error: err.message,
@@ -74,8 +95,8 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
       });
       return;
     }
-    const message = err instanceof Error ? err.message : 'Unexpected proxy error';
-    res.status(502).json({ error: message, code: 'proxy_error' });
+    const message = err instanceof Error ? err.message : 'Unexpected telecom error';
+    res.status(502).json({ error: message, code: 'telecom_error' });
   }
 
   // ── GET /api/telecom/status ─────────────────────────────────────────────────
@@ -84,9 +105,15 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_view'),
     async (_req, res) => {
+      if (isNative && nativeEngine) {
+        res.json({ ...nativeEngine.getStatus(), engineMode: 'native' });
+        return;
+      }
+
       const { client, host, envManaged } = getClient();
       if (!client) {
         const unconfigured: TelecomStatusResponse = {
+          engineMode: 'klue-server',
           connected: false,
           configured: false,
           klueHost: host,
@@ -113,11 +140,20 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
       }
 
       try {
-        const { data } = await client.requestJson<RawKlueHealth>('GET', '/v1/health', undefined, 10000);
-        res.json(normalizeHealthResponse(data, host ?? '', envManaged));
+        const { data } = await client.requestJson<RawKlueHealth>(
+          'GET',
+          '/v1/health',
+          undefined,
+          10000,
+        );
+        res.json({
+          ...normalizeHealthResponse(data, host ?? '', envManaged),
+          engineMode: 'klue-server',
+        });
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unable to connect to Klue Server';
         const offline: TelecomStatusResponse = {
+          engineMode: 'klue-server',
           connected: false,
           configured: true,
           klueHost: host,
@@ -150,6 +186,11 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_view'),
     async (_req, res) => {
+      if (isNative && nativeEngine) {
+        res.json(nativeEngine.getLines());
+        return;
+      }
+
       const { client } = getClient();
       const emptySettings: SharedTelecomSettings = {
         refresh: '1h',
@@ -200,12 +241,6 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (req: Request, res: Response) => {
-      const { client } = getClient();
-      if (!client) {
-        res.status(503).json({ error: 'Klue Server is not configured' });
-        return;
-      }
-
       const body = req.body as Partial<AddLinePayload>;
       const carrier = body.carrier;
       const lineType = body.lineType;
@@ -214,7 +249,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
       const nickname =
         typeof body.nickname === 'string' && body.nickname.trim()
           ? body.nickname.trim()
-          : null;
+          : undefined;
 
       if (
         !carrier ||
@@ -225,22 +260,51 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         !password
       ) {
         res.status(400).json({
-          error: 'carrier (we|vodafone|orange), lineType (mobile|landline|voice), number, and password are required',
+          error:
+            'carrier (we|vodafone|orange), lineType (mobile|landline|voice), number, and password are required',
         });
         return;
       }
 
+      if (isNative && nativeEngine) {
+        try {
+          const result = await nativeEngine.verifyAndAddLine({
+            carrier,
+            lineType,
+            number,
+            password,
+            nickname,
+            verifyOnly: body.verifyOnly,
+          });
+          if (body.verifyOnly) {
+            res.json({ verified: true, usage: result.usage });
+            return;
+          }
+          res.status(201).json({
+            id: result.id,
+            carrier,
+            lineType,
+            number,
+            nickname: nickname ?? null,
+            packageName: result.usage.package_name ?? null,
+          });
+        } catch (err) {
+          handleError(res, err);
+        }
+        return;
+      }
+
+      const { client } = getClient();
+      if (!client) {
+        res.status(503).json({ error: 'Klue Server is not configured' });
+        return;
+      }
+
       try {
-        // Step 1: Verify credentials & fetch initial usage via Klue Server
         const { data: usage } = await client.requestJson<RawKlueUsage>(
           'POST',
           '/v1/lines/verify',
-          {
-            carrier,
-            line: lineType,
-            number,
-            password,
-          },
+          { carrier, line: lineType, number, password },
           90000,
         );
 
@@ -249,18 +313,10 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
           return;
         }
 
-        // Step 2: Persist line & sealed password in Klue Server's vault
         const { data: added } = await client.requestJson<{ id: string }>(
           'POST',
           '/v1/lines',
-          {
-            carrier,
-            line: lineType,
-            number,
-            password,
-            nickname,
-            usage,
-          },
+          { carrier, line: lineType, number, password, nickname: nickname ?? null, usage },
           30000,
         );
 
@@ -269,11 +325,11 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
           carrier,
           lineType,
           number,
-          nickname,
+          nickname: nickname ?? null,
           packageName: usage.package_name ?? null,
         });
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );
@@ -284,14 +340,21 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (req, res) => {
-      const { client } = getClient();
-      if (!client) {
-        res.status(503).json({ error: 'Klue Server is not configured' });
-        return;
-      }
       const id = String(req.params.id).trim();
       if (!id) {
         res.status(400).json({ error: 'Line id is required' });
+        return;
+      }
+
+      if (isNative && nativeEngine) {
+        nativeEngine.triggerRefresh([id]);
+        res.status(202).json({ accepted: true, ids: [id] });
+        return;
+      }
+
+      const { client } = getClient();
+      if (!client) {
+        res.status(503).json({ error: 'Klue Server is not configured' });
         return;
       }
 
@@ -299,7 +362,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         await client.requestJson('POST', '/v1/refresh', { ids: [id] }, 15000);
         res.status(202).json({ accepted: true, ids: [id] });
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );
@@ -310,6 +373,12 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (_req, res) => {
+      if (isNative && nativeEngine) {
+        nativeEngine.triggerRefresh(null);
+        res.status(202).json({ accepted: true, all: true });
+        return;
+      }
+
       const { client } = getClient();
       if (!client) {
         res.status(503).json({ error: 'Klue Server is not configured' });
@@ -320,7 +389,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         await client.requestJson('POST', '/v1/refresh', { ids: null }, 15000);
         res.status(202).json({ accepted: true, all: true });
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );
@@ -331,33 +400,32 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (req, res) => {
+      const id = String(req.params.id).trim();
+      const body = req.body as UpdateLinePayload;
+
+      if (isNative && nativeEngine) {
+        const ok = nativeEngine.updateLine(id, body);
+        if (!ok) {
+          res.status(404).json({ error: 'Line not found' });
+          return;
+        }
+        res.json({ ok: true, id });
+        return;
+      }
+
       const { client } = getClient();
       if (!client) {
         res.status(503).json({ error: 'Klue Server is not configured' });
         return;
       }
-      const id = String(req.params.id).trim();
-      const body = req.body as UpdateLinePayload;
-      const ops: Array<Record<string, unknown>> = [];
 
-      if (body.nickname !== undefined) {
-        ops.push({ op: 'rename', id, nickname: String(body.nickname ?? '') });
-      }
-      if (body.refresh !== undefined) {
-        ops.push({ op: 'set_refresh', id, every: body.refresh });
-      }
-      if (body.archived !== undefined) {
-        ops.push({ op: 'set_archived', id, archived: Boolean(body.archived) });
-      }
-      if (body.mainBundle !== undefined) {
-        ops.push({ op: 'set_main_bundle', id, bundle: body.mainBundle });
-      }
-      if (body.alerts !== undefined) {
-        ops.push({ op: 'set_alerts', id, alerts: body.alerts });
-      }
-      if (body.reminderOn !== undefined) {
-        ops.push({ op: 'set_reminder', id, on: Boolean(body.reminderOn) });
-      }
+      const ops: Array<Record<string, unknown>> = [];
+      if (body.nickname !== undefined) ops.push({ op: 'rename', id, nickname: String(body.nickname ?? '') });
+      if (body.refresh !== undefined) ops.push({ op: 'set_refresh', id, every: body.refresh });
+      if (body.archived !== undefined) ops.push({ op: 'set_archived', id, archived: Boolean(body.archived) });
+      if (body.mainBundle !== undefined) ops.push({ op: 'set_main_bundle', id, bundle: body.mainBundle });
+      if (body.alerts !== undefined) ops.push({ op: 'set_alerts', id, alerts: body.alerts });
+      if (body.reminderOn !== undefined) ops.push({ op: 'set_reminder', id, on: Boolean(body.reminderOn) });
 
       if (ops.length === 0) {
         res.status(400).json({ error: 'No valid line updates provided' });
@@ -368,7 +436,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         await client.requestJson('POST', '/v1/ops', ops, 15000);
         res.json({ ok: true, id, applied: ops.length });
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );
@@ -379,14 +447,25 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (req, res) => {
-      const { client } = getClient();
-      if (!client) {
-        res.status(503).json({ error: 'Klue Server is not configured' });
-        return;
-      }
       const id = String(req.params.id).trim();
       if (!id) {
         res.status(400).json({ error: 'Line id is required' });
+        return;
+      }
+
+      if (isNative && nativeEngine) {
+        const deleted = nativeEngine.deleteLine(id);
+        if (!deleted) {
+          res.status(404).json({ error: 'Line not found' });
+          return;
+        }
+        res.status(204).end();
+        return;
+      }
+
+      const { client } = getClient();
+      if (!client) {
+        res.status(503).json({ error: 'Klue Server is not configured' });
         return;
       }
 
@@ -394,7 +473,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         await client.requestJson('POST', '/v1/ops', [{ op: 'remove_account', id }], 15000);
         res.status(204).end();
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );
@@ -405,15 +484,26 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (req, res) => {
+      const id = String(req.params.id).trim();
+      const rawCode = req.body?.code;
+      const code =
+        typeof rawCode === 'string' && rawCode.trim().length > 0 ? rawCode.trim() : null;
+
+      if (isNative && nativeEngine) {
+        const accepted = nativeEngine.answerCaptcha(id, code);
+        if (!accepted) {
+          res.status(404).json({ error: 'Captcha challenge expired or already answered' });
+          return;
+        }
+        res.status(204).end();
+        return;
+      }
+
       const { client } = getClient();
       if (!client) {
         res.status(503).json({ error: 'Klue Server is not configured' });
         return;
       }
-      const id = String(req.params.id).trim();
-      const rawCode = req.body?.code;
-      const code =
-        typeof rawCode === 'string' && rawCode.trim().length > 0 ? rawCode.trim() : null;
 
       try {
         const result = await client.requestJson(
@@ -428,7 +518,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         }
         res.status(204).end();
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );
@@ -439,6 +529,22 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth({ allowQueryToken: true }),
     requirePermission('telecom_view'),
     async (req, res) => {
+      const period =
+        req.query.period === 'cycle' ||
+        req.query.period === 'week' ||
+        req.query.period === 'month'
+          ? (req.query.period as ReportPeriod)
+          : undefined;
+
+      if (isNative && nativeEngine) {
+        const pdf = nativeEngine.generateReport(period);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'attachment; filename="klue-report.pdf"');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(pdf);
+        return;
+      }
+
       const { client } = getClient();
       if (!client) {
         res.status(503).json({ error: 'Klue Server is not configured' });
@@ -449,13 +555,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
       if (req.query.lang === 'en' || req.query.lang === 'ar') {
         params.set('lang', req.query.lang);
       }
-      if (
-        req.query.period === 'cycle' ||
-        req.query.period === 'week' ||
-        req.query.period === 'month'
-      ) {
-        params.set('period', req.query.period);
-      }
+      if (period) params.set('period', period);
       const query = params.toString() ? `?${params.toString()}` : '';
 
       try {
@@ -468,12 +568,12 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         res.setHeader('Cache-Control', 'no-store');
         res.send(report.buffer);
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );
 
-  // ── GET /api/telecom/events (SSE proxy) ─────────────────────────────────────
+  // ── GET /api/telecom/events (SSE) ───────────────────────────────────────────
   router.get(
     '/events',
     requireAuth({ allowQueryToken: true }),
@@ -494,6 +594,31 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
           res.write(`data: ${JSON.stringify(payload)}\n\n`);
         }
       };
+
+      if (isNative && nativeEngine) {
+        const snap = nativeEngine.getSnapshotState();
+        writeEvent({ type: 'status', connected: true, configured: true });
+        writeEvent({ type: 'rev', epoch: snap.epoch, rev: snap.rev });
+        writeEvent({ type: 'refreshing', ids: snap.refreshing, all: snap.refreshingAll });
+
+        const onEvent = (evt: Record<string, unknown>) => {
+          if ((evt.type === 'captcha' || evt.type === 'captcha_done') && !canManage) {
+            return;
+          }
+          writeEvent(evt);
+        };
+        nativeEngine.events.on('event', onEvent);
+
+        const keepAlive = setInterval(() => {
+          if (!res.writableEnded) res.write(': keepalive\n\n');
+        }, 15000);
+
+        req.on('close', () => {
+          clearInterval(keepAlive);
+          nativeEngine.events.off('event', onEvent);
+        });
+        return;
+      }
 
       const { client } = getClient();
       if (!client) {
@@ -521,7 +646,6 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
             writeEvent({ type: 'status', connected: true, configured: true });
           },
           onEvent: (event) => {
-            // Only forward interactive WE captcha challenges to users who can solve them
             if ((event.type === 'captcha' || event.type === 'captcha_done') && !canManage) {
               return;
             }
@@ -570,6 +694,35 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_view'),
     async (_req, res) => {
+      if (isNative && nativeEngine) {
+        const prefs = nativeEngine.getPrefs();
+        const payload: TelecomSettingsResponse = {
+          engineMode: 'native',
+          connection: {
+            configured: true,
+            klueUrl: 'native://nodejs-sqlite',
+            hasKey: true,
+            fingerprintPreview: null,
+            envManagedUrl: false,
+            envManagedKey: false,
+            encryptionEnabled: Boolean(config.masterEncryptionKey),
+          },
+          shared: prefs.shared,
+          server: {
+            name: prefs.serverName,
+            lang: prefs.reportLang,
+            clock: prefs.clock,
+            report: {
+              period: prefs.reportPeriod,
+              daily_at: prefs.dailyAt,
+            },
+          },
+          authMode: config.authMode,
+        };
+        res.json(payload);
+        return;
+      }
+
       const { client, conn } = getClient();
       const parsedKey = parseKlueKey(conn.key);
       const fingerprintPreview = parsedKey
@@ -614,6 +767,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
       }
 
       const payload: TelecomSettingsResponse = {
+        engineMode: 'klue-server',
         connection: {
           configured: Boolean(resolveKlueEndpoint(conn.url, conn.key)),
           klueUrl: conn.url || (parsedKey?.address ? `https://${parsedKey.address}` : ''),
@@ -637,6 +791,11 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (req, res) => {
+      if (isNative) {
+        res.json({ ok: true, host: 'local-node-engine', health: nativeEngine?.getStatus() ?? null });
+        return;
+      }
+
       const conn = db.getKlueConnection();
       const rawUrl = typeof req.body?.klueUrl === 'string' ? req.body.klueUrl.trim() : undefined;
       const rawKey = typeof req.body?.klueKey === 'string' ? req.body.klueKey.trim() : undefined;
@@ -665,7 +824,6 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
         return;
       }
 
-      // Optionally test connection before persisting (default true)
       const skipTest = req.body?.skipTest === true;
       let health: TelecomStatusResponse | null = null;
       if (!skipTest) {
@@ -686,7 +844,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
             conn.envManagedUrl || conn.envManagedKey,
           );
         } catch (err) {
-          handleKlueError(res, err);
+          handleError(res, err);
           return;
         }
       }
@@ -712,6 +870,17 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
     requireAuth(),
     requirePermission('telecom_manage'),
     async (req, res) => {
+      if (isNative && nativeEngine) {
+        nativeEngine.updatePrefs({
+          refresh: req.body?.refresh,
+          vatIncluded: req.body?.vatIncluded,
+          consolidate: req.body?.consolidate,
+          server: req.body?.server,
+        });
+        res.json({ ok: true });
+        return;
+      }
+
       const { client } = getClient();
       if (!client) {
         res.status(503).json({ error: 'Klue Server is not configured' });
@@ -750,9 +919,13 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
           };
           const merged: RawKlueServerSettings = {
             ...current,
-            name: typeof srvPatch.name === 'string' && srvPatch.name.trim() ? srvPatch.name.trim() : current.name,
+            name:
+              typeof srvPatch.name === 'string' && srvPatch.name.trim()
+                ? srvPatch.name.trim()
+                : current.name,
             lang: srvPatch.lang === 'ar' || srvPatch.lang === 'en' ? srvPatch.lang : current.lang,
-            clock: srvPatch.clock === '12h' || srvPatch.clock === '24h' ? srvPatch.clock : current.clock,
+            clock:
+              srvPatch.clock === '12h' || srvPatch.clock === '24h' ? srvPatch.clock : current.clock,
             report: {
               period:
                 srvPatch.report?.period &&
@@ -771,7 +944,7 @@ export function createTelecomRouter(config: PortalConfig, db: PortalDb): Router 
 
         res.json({ ok: true });
       } catch (err) {
-        handleKlueError(res, err);
+        handleError(res, err);
       }
     },
   );

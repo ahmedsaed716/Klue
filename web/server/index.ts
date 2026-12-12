@@ -2,11 +2,11 @@ import { loadConfig } from './config.js';
 import { createApp } from './app.js';
 
 const config = loadConfig();
-const { app, db } = createApp(config);
+const instance = createApp(config);
 
-const server = app.listen(config.port, () => {
+const server = instance.app.listen(config.port, () => {
   console.log(
-    `[klue-portal] API server listening on http://127.0.0.1:${config.port} (auth=${config.authMode})`,
+    `[klue-portal] API server listening on http://127.0.0.1:${config.port} (engine=${config.engineMode}, auth=${config.authMode})`,
   );
   if (config.authMode !== 'sso' && config.nodeEnv !== 'production') {
     console.log(`[klue-portal] Default standalone admin: ${config.adminEmail}`);
@@ -15,7 +15,7 @@ const server = app.listen(config.port, () => {
 
 const shutdown = () => {
   server.close(() => {
-    db.close();
+    instance.close();
     process.exit(0);
   });
 };

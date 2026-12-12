@@ -3,9 +3,52 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
-import type { Permission, PortalUserRecord } from '../shared/types.js';
+import type {
+  Carrier,
+  LineAlertPrefs,
+  LineType,
+  Permission,
+  PortalUserRecord,
+  RefreshEvery,
+  ReportPeriod,
+  SharedTelecomSettings,
+} from '../shared/types.js';
 import type { PortalConfig } from './config.js';
 import { decryptSecret, encryptSecret, isEncryptedPayload } from './crypto.js';
+import type { RawKlueAccount } from './normalizer.js';
+
+export interface NativePortalPrefs {
+  shared: SharedTelecomSettings;
+  serverName: string;
+  reportLang: 'en' | 'ar';
+  clock: '24h' | '12h';
+  reportPeriod: ReportPeriod;
+  dailyAt: string;
+}
+
+export interface DbTelecomLineRow {
+  id: string;
+  carrier: Carrier;
+  line_type: LineType;
+  number: string;
+  login: string | null;
+  nickname: string | null;
+  owner_name: string | null;
+  password_enc: string;
+  refresh_interval: RefreshEvery | null;
+  archived: number;
+  main_bundle: string | null;
+  alerts_json: string;
+  usage_json: string | null;
+  last_error_json: string | null;
+  last_attempt: string | null;
+  blocked_until: string | null;
+  fired_json: string;
+  history_json: string;
+  stats_json: string;
+  created_at: string;
+  sort_order: number;
+}
 
 export interface DbUserRow {
   id: string;
@@ -60,6 +103,33 @@ export class PortalDb {
         encrypted INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS telecom_lines (
+        id TEXT PRIMARY KEY,
+        carrier TEXT NOT NULL,
+        line_type TEXT NOT NULL,
+        number TEXT NOT NULL,
+        login TEXT,
+        nickname TEXT,
+        owner_name TEXT,
+        password_enc TEXT NOT NULL,
+        refresh_interval TEXT,
+        archived INTEGER NOT NULL DEFAULT 0,
+        main_bundle TEXT,
+        alerts_json TEXT NOT NULL,
+        usage_json TEXT,
+        last_error_json TEXT,
+        last_attempt TEXT,
+        blocked_until TEXT,
+        fired_json TEXT NOT NULL DEFAULT '[]',
+        history_json TEXT NOT NULL DEFAULT '{"bundles":{}}',
+        stats_json TEXT NOT NULL DEFAULT '{"bundles":{}}',
+        created_at TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_telecom_lines_unique
+        ON telecom_lines(carrier, line_type, number);
     `);
   }
 
@@ -272,6 +342,257 @@ export class PortalDb {
       this.setSetting('klue_server_key', input.key, true);
     }
   }
+
+  // ── Native Telecom Engine Storage (SQLite + AES-256-GCM Password Vault) ────
+
+  public getNativePrefs(): NativePortalPrefs {
+    const defaults: NativePortalPrefs = {
+      shared: {
+        refresh: '1h',
+        carrierOrder: ['we', 'vodafone', 'orange', 'etisalat'],
+        vatIncluded: false,
+        consolidate: true,
+      },
+      serverName: 'Klue Portal (Node.js Native)',
+      reportLang: 'en',
+      clock: '24h',
+      reportPeriod: 'cycle',
+      dailyAt: '21:30',
+    };
+    const raw = this.getSetting('native_telecom_prefs');
+    if (!raw) return defaults;
+    try {
+      const parsed = JSON.parse(raw) as Partial<NativePortalPrefs>;
+      return {
+        shared: {
+          refresh: parsed.shared?.refresh ?? defaults.shared.refresh,
+          carrierOrder: parsed.shared?.carrierOrder ?? defaults.shared.carrierOrder,
+          vatIncluded: Boolean(parsed.shared?.vatIncluded),
+          consolidate: parsed.shared?.consolidate ?? true,
+        },
+        serverName: parsed.serverName || defaults.serverName,
+        reportLang: parsed.reportLang === 'ar' ? 'ar' : 'en',
+        clock: parsed.clock === '12h' ? '12h' : '24h',
+        reportPeriod: parsed.reportPeriod ?? 'cycle',
+        dailyAt: parsed.dailyAt || '21:30',
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  public saveNativePrefs(prefs: NativePortalPrefs): void {
+    this.setSetting('native_telecom_prefs', JSON.stringify(prefs), false);
+  }
+
+  public listTelecomLines(): Array<{ account: RawKlueAccount; row: DbTelecomLineRow }> {
+    const rows = this.sqlite
+      .prepare('SELECT * FROM telecom_lines ORDER BY sort_order ASC, created_at ASC')
+      .all() as DbTelecomLineRow[];
+    return rows.map((row) => ({ row, account: rowToRawAccount(row) }));
+  }
+
+  public getTelecomLine(id: string): { account: RawKlueAccount; row: DbTelecomLineRow } | null {
+    const row = this.sqlite
+      .prepare('SELECT * FROM telecom_lines WHERE id = ?')
+      .get(id) as DbTelecomLineRow | undefined;
+    if (!row) return null;
+    return { row, account: rowToRawAccount(row) };
+  }
+
+  public findTelecomLineByNumber(
+    carrier: Carrier,
+    lineType: LineType,
+    number: string,
+  ): DbTelecomLineRow | undefined {
+    return this.sqlite
+      .prepare(
+        'SELECT * FROM telecom_lines WHERE carrier = ? AND line_type = ? AND number = ?',
+      )
+      .get(carrier, lineType, number) as DbTelecomLineRow | undefined;
+  }
+
+  public getTelecomPassword(id: string): string | null {
+    const row = this.sqlite
+      .prepare('SELECT password_enc FROM telecom_lines WHERE id = ?')
+      .get(id) as { password_enc: string } | undefined;
+    if (!row || !row.password_enc) return null;
+    return decryptSecret(row.password_enc, this.config.masterEncryptionKey);
+  }
+
+  public insertTelecomLine(input: {
+    id?: string;
+    carrier: Carrier;
+    lineType: LineType;
+    number: string;
+    login?: string | null;
+    nickname?: string | null;
+    ownerName?: string | null;
+    password: string;
+    alerts: LineAlertPrefs;
+    usage: unknown;
+    history?: unknown;
+    stats?: unknown;
+  }): string {
+    const id = input.id ?? crypto.randomUUID();
+    const now = new Date().toISOString();
+    const encryptedPw = encryptSecret(input.password, this.config.masterEncryptionKey);
+    const maxRow = this.sqlite
+      .prepare('SELECT COALESCE(MAX(sort_order), -1) as m FROM telecom_lines')
+      .get() as { m: number };
+
+    this.sqlite
+      .prepare(
+        `INSERT INTO telecom_lines (
+          id, carrier, line_type, number, login, nickname, owner_name, password_enc,
+          refresh_interval, archived, main_bundle, alerts_json, usage_json,
+          last_error_json, last_attempt, blocked_until, fired_json, history_json, stats_json,
+          created_at, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?, NULL, ?, NULL, '[]', ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.carrier,
+        input.lineType,
+        input.number,
+        input.login ?? null,
+        input.nickname ?? null,
+        input.ownerName ?? null,
+        encryptedPw,
+        JSON.stringify(input.alerts),
+        input.usage ? JSON.stringify(input.usage) : null,
+        now,
+        JSON.stringify(input.history ?? { bundles: {} }),
+        JSON.stringify(input.stats ?? { bundles: {} }),
+        now,
+        maxRow.m + 1,
+      );
+    return id;
+  }
+
+  public updateTelecomLineState(
+    id: string,
+    patch: {
+      ownerName?: string | null;
+      usage?: unknown;
+      lastError?: { type: string; detail?: unknown } | null;
+      lastAttempt?: string | null;
+      blockedUntil?: string | null;
+      alerts?: LineAlertPrefs;
+      fired?: string[];
+      history?: unknown;
+      stats?: unknown;
+    },
+  ): void {
+    const existing = this.getTelecomLine(id);
+    if (!existing) return;
+    const r = existing.row;
+    this.sqlite
+      .prepare(
+        `UPDATE telecom_lines SET
+          owner_name = ?,
+          usage_json = ?,
+          last_error_json = ?,
+          last_attempt = ?,
+          blocked_until = ?,
+          alerts_json = ?,
+          fired_json = ?,
+          history_json = ?,
+          stats_json = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.ownerName !== undefined ? patch.ownerName : r.owner_name,
+        patch.usage !== undefined ? JSON.stringify(patch.usage) : r.usage_json,
+        patch.lastError !== undefined
+          ? patch.lastError
+            ? JSON.stringify(patch.lastError)
+            : null
+          : r.last_error_json,
+        patch.lastAttempt !== undefined ? patch.lastAttempt : r.last_attempt,
+        patch.blockedUntil !== undefined ? patch.blockedUntil : r.blocked_until,
+        patch.alerts !== undefined ? JSON.stringify(patch.alerts) : r.alerts_json,
+        patch.fired !== undefined ? JSON.stringify(patch.fired) : r.fired_json,
+        patch.history !== undefined ? JSON.stringify(patch.history) : r.history_json,
+        patch.stats !== undefined ? JSON.stringify(patch.stats) : r.stats_json,
+        id,
+      );
+  }
+
+  public updateTelecomLineMeta(
+    id: string,
+    patch: {
+      nickname?: string | null;
+      refreshInterval?: RefreshEvery | null;
+      archived?: boolean;
+      mainBundle?: string | null;
+      alerts?: LineAlertPrefs;
+    },
+  ): boolean {
+    const existing = this.getTelecomLine(id);
+    if (!existing) return false;
+    const r = existing.row;
+    this.sqlite
+      .prepare(
+        `UPDATE telecom_lines SET
+          nickname = ?,
+          refresh_interval = ?,
+          archived = ?,
+          main_bundle = ?,
+          alerts_json = ?
+         WHERE id = ?`,
+      )
+      .run(
+        patch.nickname !== undefined ? (patch.nickname?.trim() || null) : r.nickname,
+        patch.refreshInterval !== undefined ? patch.refreshInterval : r.refresh_interval,
+        patch.archived !== undefined ? (patch.archived ? 1 : 0) : r.archived,
+        patch.mainBundle !== undefined ? patch.mainBundle : r.main_bundle,
+        patch.alerts !== undefined ? JSON.stringify(patch.alerts) : r.alerts_json,
+        id,
+      );
+    return true;
+  }
+
+  public deleteTelecomLine(id: string): boolean {
+    const res = this.sqlite.prepare('DELETE FROM telecom_lines WHERE id = ?').run(id);
+    return res.changes > 0;
+  }
+}
+
+function safeJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function rowToRawAccount(row: DbTelecomLineRow): RawKlueAccount {
+  return {
+    id: row.id,
+    carrier: row.carrier,
+    line: row.line_type,
+    number: row.number,
+    login: row.login,
+    nickname: row.nickname,
+    owner_name: row.owner_name,
+    refresh: row.refresh_interval,
+    archived: row.archived === 1,
+    alerts: safeJson<LineAlertPrefs>(row.alerts_json, {
+      bundles: {},
+      renewal: { enabled: true, value: 2, unit: 'days' },
+      renewal_day: false,
+    }),
+    usage: safeJson(row.usage_json, null),
+    last_error: safeJson(row.last_error_json, null),
+    last_attempt: row.last_attempt,
+    blocked_until: row.blocked_until,
+    created_at: row.created_at,
+    main_bundle: row.main_bundle,
+    history: safeJson(row.history_json, { bundles: {} }),
+    stats: safeJson(row.stats_json, { bundles: {} }),
+  };
 }
 
 function safeParsePermissions(raw: string): Permission[] {

@@ -5,14 +5,17 @@ import type { AuthMode, BrandTheme } from '../shared/types.js';
 
 dotenv.config();
 
+export type EngineMode = 'native' | 'klue-server';
+
 export interface PortalConfig {
   port: number;
   nodeEnv: string;
   sqlitePath: string;
+  engineMode: EngineMode;
   authMode: AuthMode;
   jwtSecret: string;
   jwtExpiresIn: string;
-  masterEncryptionKey: string | null;
+  masterEncryptionKey: string;
   adminEmail: string;
   adminPassword: string;
   adminName: string;
@@ -35,6 +38,14 @@ function parseBrand(raw: string | undefined): BrandTheme {
   return (raw ?? 'odoo').trim().toLowerCase() === 'paradigm' ? 'paradigm' : 'odoo';
 }
 
+function parseEngineMode(raw: string | undefined, hasKlueKey: boolean): EngineMode {
+  const val = (raw ?? '').trim().toLowerCase();
+  if (val === 'native' || val === 'klue-server') {
+    return val;
+  }
+  return hasKlueKey ? 'klue-server' : 'native';
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): PortalConfig {
   const nodeEnv = env.NODE_ENV ?? 'development';
   const jwtSecret =
@@ -50,7 +61,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PortalConfig {
   const sqlitePath = path.resolve(env.SQLITE_PATH?.trim() || './data/portal.db');
   const klueServerUrl = env.KLUE_SERVER_URL?.trim() || null;
   const klueServerKey = (env.KLUE_SERVER_KEY ?? env.KLUE_KEY)?.trim() || null;
-  const masterEncryptionKey = env.MASTER_ENCRYPTION_KEY?.trim() || null;
+  const masterEncryptionKey =
+    env.MASTER_ENCRYPTION_KEY?.trim() ||
+    (nodeEnv === 'production'
+      ? ''
+      : crypto.createHash('sha256').update(`${jwtSecret}:master-enc-dev`).digest('hex'));
+
+  if (!masterEncryptionKey) {
+    throw new Error('MASTER_ENCRYPTION_KEY must be set in production');
+  }
+
+  const engineMode = parseEngineMode(env.ENGINE_MODE, Boolean(klueServerKey));
 
   // Stable device ID derived from hostname/cwd or explicit env var so klue-server tracks this portal as one device
   const deviceSeed = env.KLUE_DEVICE_ID?.trim() || `${process.cwd()}:klue-web-portal`;
@@ -62,6 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): PortalConfig {
     port: Number(env.PORT ?? 4010) || 4010,
     nodeEnv,
     sqlitePath,
+    engineMode,
     authMode: parseAuthMode(env.AUTH_MODE),
     jwtSecret,
     jwtExpiresIn: env.JWT_EXPIRES_IN?.trim() || '12h',

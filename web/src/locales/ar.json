@@ -205,6 +205,9 @@
     "connection": {
       "title": "اتصال خادم Klue",
       "subtitle": "اتصال HTTPS محمي بتثبيت بصمة الشهادة. لا يتم إرسال مفاتيح الخادم إلى المتصفح أبداً.",
+      "nativeTitle": "محرك الاتصالات المحلي (Node.js)",
+      "nativeSubtitle": "يعمل بالكامل داخل Node.js + SQLite بدون الحاجة لـ Rust أو Docker. يتم تشفير كلمات مرور خطوط الاتصالات محلياً بـ AES-256-GCM.",
+      "nativeBadge": "Node.js + SQLite مباشر",
       "serverUrl": "عنوان خادم Klue",
       "serverUrlPlaceholder": "https://127.0.0.1:8443",
       "serverKey": "مفتاح خادم Klue",

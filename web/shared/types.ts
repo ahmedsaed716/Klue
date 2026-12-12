@@ -13,6 +13,7 @@ export type ColorMode = 'light' | 'dark';
 export type Permission = 'telecom_view' | 'telecom_manage';
 export type UserRole = 'super_admin' | 'admin' | 'viewer';
 export type AuthMode = 'standalone' | 'sso' | 'hybrid';
+export type EngineMode = 'native' | 'klue-server';
 
 export interface AuthUser {
   id: string;
@@ -227,6 +228,7 @@ export interface ServerProblem {
 }
 
 export interface TelecomStatusResponse {
+  engineMode?: EngineMode;
   connected: boolean;
   configured: boolean;
   klueHost: string | null;
@@ -260,6 +262,7 @@ export interface TelecomStatusResponse {
 }
 
 export interface TelecomSettingsResponse {
+  engineMode: EngineMode;
   connection: {
     configured: boolean;
     klueUrl: string;

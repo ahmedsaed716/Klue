@@ -207,7 +207,7 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
         </p>
       </div>
 
-      {/* 1. Klue Server Connection & Diagnostics */}
+      {/* 1. Engine / Server Connection & Diagnostics */}
       <section
         className="rounded-2xl p-5 sm:p-6 space-y-5"
         style={{
@@ -227,15 +227,21 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
               <Server className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold">{t('settings.connection.title')}</h3>
+              <h3 className="text-base font-bold">
+                {settings?.engineMode === 'native'
+                  ? t('settings.connection.nativeTitle')
+                  : t('settings.connection.title')}
+              </h3>
               <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                {t('settings.connection.subtitle')}
+                {settings?.engineMode === 'native'
+                  ? t('settings.connection.nativeSubtitle')
+                  : t('settings.connection.subtitle')}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap gap-2">
-            {(settings?.connection.envManagedUrl || settings?.connection.envManagedKey) && (
+            {settings?.engineMode === 'native' && (
               <span
                 className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold"
                 style={{
@@ -243,10 +249,23 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
                   color: 'var(--brand-accent)',
                 }}
               >
-                <KeyRound className="h-3 w-3" />
-                {t('settings.connection.envManagedBadge')}
+                <CheckCircle2 className="h-3 w-3" />
+                {t('settings.connection.nativeBadge')}
               </span>
             )}
+            {settings?.engineMode !== 'native' &&
+              (settings?.connection.envManagedUrl || settings?.connection.envManagedKey) && (
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                  style={{
+                    backgroundColor: 'var(--brand-accent-subtle)',
+                    color: 'var(--brand-accent)',
+                  }}
+                >
+                  <KeyRound className="h-3 w-3" />
+                  {t('settings.connection.envManagedBadge')}
+                </span>
+              )}
             {settings?.connection.encryptionEnabled && (
               <span
                 className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold"
@@ -262,100 +281,102 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
           </div>
         </div>
 
-        <form onSubmit={handleSaveConnection} className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div>
-            <label className="mb-1 block text-xs font-semibold">
-              {t('settings.connection.serverUrl')}
-            </label>
-            <input
-              type="text"
-              dir="ltr"
-              disabled={!canManage || Boolean(settings?.connection.envManagedUrl)}
-              value={klueUrl}
-              onChange={(e) => setKlueUrl(e.target.value)}
-              placeholder={t('settings.connection.serverUrlPlaceholder')}
-              className="w-full rounded-lg px-3 py-2 text-sm outline-none disabled:opacity-60"
-              style={{
-                backgroundColor: 'var(--bg-input)',
-                border: '1px solid var(--border-default)',
-                color: 'var(--text-primary)',
-              }}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold">
-              {t('settings.connection.serverKey')}
-            </label>
-            <input
-              type="password"
-              dir="ltr"
-              disabled={!canManage || Boolean(settings?.connection.envManagedKey)}
-              value={klueKey}
-              onChange={(e) => setKlueKey(e.target.value)}
-              placeholder={
-                settings?.connection.hasKey
-                  ? t('settings.connection.serverKeySaved')
-                  : t('settings.connection.serverKeyPlaceholder')
-              }
-              className="w-full rounded-lg px-3 py-2 text-sm outline-none disabled:opacity-60"
-              style={{
-                backgroundColor: 'var(--bg-input)',
-                border: '1px solid var(--border-default)',
-                color: 'var(--text-primary)',
-              }}
-            />
-          </div>
-
-          {settings?.connection.fingerprintPreview && (
-            <div className="lg:col-span-2 flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-              <Shield className="h-3.5 w-3.5" style={{ color: 'var(--status-ok)' }} />
-              <span>{t('settings.connection.fingerprint')}:</span>
-              <code className="rounded px-1.5 py-0.5 font-mono" dir="ltr" style={{ backgroundColor: 'var(--bg-raised)' }}>
-                {settings.connection.fingerprintPreview}
-              </code>
+        {settings?.engineMode !== 'native' && (
+          <form onSubmit={handleSaveConnection} className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                {t('settings.connection.serverUrl')}
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                disabled={!canManage || Boolean(settings?.connection.envManagedUrl)}
+                value={klueUrl}
+                onChange={(e) => setKlueUrl(e.target.value)}
+                placeholder={t('settings.connection.serverUrlPlaceholder')}
+                className="w-full rounded-lg px-3 py-2 text-sm outline-none disabled:opacity-60"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
+              />
             </div>
-          )}
 
-          {connMsg && (
-            <div
-              className="lg:col-span-2 flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium"
-              style={{
-                backgroundColor: connMsg.ok ? 'var(--status-ok-bg)' : 'var(--status-danger-bg)',
-                color: connMsg.ok ? 'var(--status-ok)' : 'var(--status-danger)',
-              }}
-            >
-              {connMsg.ok ? (
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-              ) : (
-                <AlertCircle className="h-4 w-4 shrink-0" />
-              )}
-              <span>{connMsg.text}</span>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">
+                {t('settings.connection.serverKey')}
+              </label>
+              <input
+                type="password"
+                dir="ltr"
+                disabled={!canManage || Boolean(settings?.connection.envManagedKey)}
+                value={klueKey}
+                onChange={(e) => setKlueKey(e.target.value)}
+                placeholder={
+                  settings?.connection.hasKey
+                    ? t('settings.connection.serverKeySaved')
+                    : t('settings.connection.serverKeyPlaceholder')
+                }
+                className="w-full rounded-lg px-3 py-2 text-sm outline-none disabled:opacity-60"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
+              />
             </div>
-          )}
 
-          {canManage &&
-            !(settings?.connection.envManagedUrl && settings?.connection.envManagedKey) && (
-              <div className="lg:col-span-2 flex justify-end">
-                <button
-                  type="submit"
-                  disabled={savingConn}
-                  className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition disabled:opacity-60 cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--brand-primary)',
-                    color: 'var(--brand-primary-fg)',
-                  }}
-                >
-                  {savingConn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {savingConn
-                    ? t('settings.connection.saving')
-                    : t('settings.connection.testAndSave')}
-                </button>
+            {settings?.connection.fingerprintPreview && (
+              <div className="lg:col-span-2 flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <Shield className="h-3.5 w-3.5" style={{ color: 'var(--status-ok)' }} />
+                <span>{t('settings.connection.fingerprint')}:</span>
+                <code className="rounded px-1.5 py-0.5 font-mono" dir="ltr" style={{ backgroundColor: 'var(--bg-raised)' }}>
+                  {settings.connection.fingerprintPreview}
+                </code>
               </div>
             )}
-        </form>
 
-        {/* Live Klue Server Diagnostics */}
+            {connMsg && (
+              <div
+                className="lg:col-span-2 flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium"
+                style={{
+                  backgroundColor: connMsg.ok ? 'var(--status-ok-bg)' : 'var(--status-danger-bg)',
+                  color: connMsg.ok ? 'var(--status-ok)' : 'var(--status-danger)',
+                }}
+              >
+                {connMsg.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                )}
+                <span>{connMsg.text}</span>
+              </div>
+            )}
+
+            {canManage &&
+              !(settings?.connection.envManagedUrl && settings?.connection.envManagedKey) && (
+                <div className="lg:col-span-2 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingConn}
+                    className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition disabled:opacity-60 cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--brand-primary)',
+                      color: 'var(--brand-primary-fg)',
+                    }}
+                  >
+                    {savingConn && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {savingConn
+                      ? t('settings.connection.saving')
+                      : t('settings.connection.testAndSave')}
+                  </button>
+                </div>
+              )}
+          </form>
+        )}
+
+        {/* Live Diagnostics */}
         {status?.connected && (
           <div
             className="grid grid-cols-2 gap-3 rounded-xl p-4 sm:grid-cols-3 lg:grid-cols-5"
@@ -377,7 +398,7 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
                 <Cpu className="h-3 w-3" />
                 {t('settings.connection.cpu')}
               </div>
-              <div className="mt-0.5 text-xs font-bold tabular-nums">
+              <div className="mt-0.5 text-xs font-bold tabular-nums" dir="ltr">
                 {status.host?.cpu !== null && status.host?.cpu !== undefined
                   ? `${status.host.cpu.toFixed(1)}% (${status.host.cores}c)`
                   : '—'}
@@ -388,7 +409,7 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
                 <HardDrive className="h-3 w-3" />
                 {t('settings.connection.memory')}
               </div>
-              <div className="mt-0.5 text-xs font-bold tabular-nums">
+              <div className="mt-0.5 text-xs font-bold tabular-nums" dir="ltr">
                 {status.host
                   ? `${formatBytes(status.host.ramUsed)} / ${formatBytes(status.host.ramTotal)}`
                   : '—'}
@@ -398,7 +419,7 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 {t('settings.connection.devices')}
               </div>
-              <div className="mt-0.5 text-xs font-bold tabular-nums">
+              <div className="mt-0.5 text-xs font-bold tabular-nums" dir="ltr">
                 {status.devices.filter((d) => d.connected).length} / {status.devices.length}
               </div>
             </div>
@@ -406,7 +427,9 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 {t('settings.connection.timezone')}
               </div>
-              <div className="mt-0.5 text-xs font-bold">{status.timeZone || 'Africa/Cairo'}</div>
+              <div className="mt-0.5 text-xs font-bold" dir="ltr">
+                {status.timeZone || 'Africa/Cairo'}
+              </div>
             </div>
           </div>
         )}

@@ -205,6 +205,9 @@
     "connection": {
       "title": "Klue Server Connection",
       "subtitle": "Connect to your Klue Server instance over certificate-pinned HTTPS. Keys are never sent to the browser.",
+      "nativeTitle": "Native Node.js Telecom Engine",
+      "nativeSubtitle": "Runs 100% inside Node.js + SQLite (no Rust binary or Docker required). Carrier passwords are encrypted at rest with AES-256-GCM.",
+      "nativeBadge": "Pure Node.js + SQLite",
       "serverUrl": "Klue Server URL",
       "serverUrlPlaceholder": "https://127.0.0.1:8443",
       "serverKey": "Klue Server Key",

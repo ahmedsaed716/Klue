@@ -17,6 +17,18 @@ import {
   resolveKlueEndpoint,
 } from '../klueClient.js';
 import { createApp } from '../app.js';
+import {
+  buildWeUsage,
+  parseWeAssociatedLines,
+  parseWeMainOffering,
+  parseWeRenewalPrice,
+} from '../engine/carriers/we.js';
+import {
+  parseVodafoneConsumption,
+  parseVodafonePayments,
+  parseVodafoneUsage,
+} from '../engine/carriers/vodafone.js';
+import { parseOrangeDate, parseOrangeDslUsage } from '../engine/carriers/orange.js';
 
 function generateSelfSignedCert(): { certPem: string; keyPem: string; fingerprint: string } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'klue-test-cert-'));
@@ -314,6 +326,7 @@ describe('Klue Portal BFF end-to-end integration with pinned mock klue-server', 
       port: 0,
       nodeEnv: 'test',
       sqlitePath: ':memory:',
+      engineMode: 'klue-server',
       authMode: 'hybrid',
       jwtSecret: JWT_SECRET,
       jwtExpiresIn: '1h',
@@ -524,5 +537,190 @@ describe('Klue Portal BFF end-to-end integration with pinned mock klue-server', 
     assert.ok(adminSse.includes('"type":"captcha"'));
     assert.ok(viewerSse.includes('"type":"rev"'));
     assert.ok(!viewerSse.includes('"type":"captcha"'));
+  });
+});
+
+describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero Rust binary)', () => {
+  const FIXTURES = path.resolve(process.cwd(), '../crates/klue-core/tests/fixtures');
+  const readFixture = (name: string) =>
+    JSON.parse(fs.readFileSync(path.join(FIXTURES, name), 'utf8'));
+
+  it('parses real WE, Vodafone, and Orange Klue carrier fixtures accurately', () => {
+    // WE fixture
+    const weOffers = readFixture('we_offerings.json');
+    const wePkg = parseWeMainOffering(weOffers);
+    assert.ok(wePkg);
+    assert.equal(wePkg.id, '820058');
+    assert.equal(wePkg.speed?.down_kbps, 30720);
+    assert.equal(parseWeRenewalPrice(weOffers), 395);
+
+    const weUsage = buildWeUsage(readFixture('we_free_units_topups.json'), wePkg, 50, 'Ahmed');
+    assert.equal(weUsage.bundles.length, 3);
+    assert.equal(weUsage.package_name, 'Super 3 speed (250 GB)');
+    assert.equal(parseWeAssociatedLines(readFixture('we_lines.json')).length, 3);
+
+    // Vodafone fixture
+    const vfUsage = parseVodafoneUsage(readFixture('vf_usage.json'), 'Mostafa', null, null);
+    assert.equal(vfUsage.balance_egp, 37.25);
+    assert.equal(vfUsage.package_name, 'Flex 70');
+    assert.equal(vfUsage.bundles[0].unit, 'mb');
+    assert.equal(parseVodafoneConsumption(readFixture('vf_consumption.json'))?.calls, 95.5);
+    assert.equal(parseVodafonePayments(readFixture('vf_payments.json'))?.length, 3);
+
+    // Orange DSL fixture
+    const orUsage = parseOrangeDslUsage(
+      readFixture('or_dsl_usage.json'),
+      { number: '0233456789', ownerName: 'Mostafa Hassan Ali', status: 'Active' },
+      null,
+    );
+    assert.equal(orUsage.renewal_egp, 660);
+    assert.equal(orUsage.bundles.length, 2);
+    assert.equal(orUsage.bundles[0].total, 500);
+    assert.ok(parseOrangeDate('20261216000000'));
+    assert.ok(parseOrangeDate('/Date(1764892800000+0200)/'));
+  });
+
+  it('runs end-to-end native SQLite lifecycle with encrypted passwords, captcha, refresh, and PDF', async () => {
+    let fetchCalls = 0;
+    const config: PortalConfig = {
+      port: 0,
+      nodeEnv: 'test',
+      sqlitePath: ':memory:',
+      engineMode: 'native',
+      authMode: 'standalone',
+      jwtSecret: 'native-test-jwt-secret',
+      jwtExpiresIn: '1h',
+      masterEncryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      adminEmail: 'admin@klue.local',
+      adminPassword: 'native-password',
+      adminName: 'Native Admin',
+      klueServerUrl: null,
+      klueServerKey: null,
+      klueDeviceId: 'native',
+      klueDeviceName: 'Native',
+      defaultBrand: 'paradigm',
+    };
+
+    const instance = createApp(config, {
+      enableScheduler: false,
+      carrierFetcher: async (_carrier, _line, _signIn, _target, _pw, ctx) => {
+        fetchCalls++;
+        if (fetchCalls === 2 && ctx.askCaptcha) {
+          const code = await ctx.askCaptcha(Buffer.from('fake-jpeg'));
+          assert.equal(code, 'XY77');
+        }
+        const rem = fetchCalls === 1 ? 80 : 72;
+        return {
+          owner_name: 'Ahmed',
+          package_name: 'Super 140',
+          balance_egp: 150,
+          renewal_egp: 360,
+          subscribed_at: new Date(Date.now() - 86_400_000 * 5).toISOString(),
+          renews_at: new Date(Date.now() + 86_400_000 * 25).toISOString(),
+          fetched_at: new Date().toISOString(),
+          info: { payment: 'prepaid', status: 'Active' },
+          bundles: [
+            {
+              key: 'home-internet',
+              kind: 'data',
+              name: 'Home internet',
+              unit: 'gb',
+              total: 140,
+              remaining: rem,
+              state: 'active',
+            },
+          ],
+        };
+      },
+    });
+
+    const server = http.createServer(instance.app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // Login
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@klue.local', password: 'native-password' }),
+      });
+      assert.equal(loginRes.status, 200);
+      const { token } = (await loginRes.json()) as { token: string };
+
+      // Status reports native engine connected immediately
+      const stRes = await fetch(`${base}/api/telecom/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const st = (await stRes.json()) as { engineMode: string; connected: boolean };
+      assert.equal(st.engineMode, 'native');
+      assert.equal(st.connected, true);
+
+      // Add line -> verifies via carrierFetcher & encrypts password in SQLite
+      const addRes = await fetch(`${base}/api/telecom/lines`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          carrier: 'we',
+          lineType: 'landline',
+          number: '0223584417',
+          password: 'my-secret-carrier-pw',
+          nickname: 'Office Line',
+        }),
+      });
+      assert.equal(addRes.status, 201);
+      const { id } = (await addRes.json()) as { id: string };
+
+      // Confirm password in SQLite is AES-256-GCM encrypted (never plaintext)
+      const rawRow = instance.db.sqlite
+        .prepare('SELECT password_enc FROM telecom_lines WHERE id = ?')
+        .get(id) as { password_enc: string };
+      assert.ok(isEncryptedPayload(rawRow.password_enc));
+      assert.notEqual(rawRow.password_enc, 'my-secret-carrier-pw');
+
+      // Listen for captcha event & trigger refresh (fetchCalls === 2 triggers captcha)
+      let captchaId: string | null = null;
+      const onEvent = (evt: Record<string, unknown>) => {
+        if (evt.type === 'captcha' && typeof evt.id === 'string') {
+          captchaId = evt.id;
+          void fetch(`${base}/api/telecom/captcha/${encodeURIComponent(captchaId)}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: 'XY77' }),
+          });
+        }
+      };
+      instance.nativeEngine!.events.on('event', onEvent);
+      await instance.nativeEngine!.refreshLine(id);
+      instance.nativeEngine!.events.off('event', onEvent);
+      assert.ok(captchaId);
+
+      // Verify updated quota (80 -> 72 GB) and daily delta (8 GB) recorded in history/stats
+      const linesRes = await fetch(`${base}/api/telecom/lines`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const linesJson = (await linesRes.json()) as {
+        lines: Array<{
+          mainQuota: { remaining: number };
+          usageHistory: Record<string, { daily: Array<{ used: number }> }>;
+        }>;
+      };
+      assert.equal(linesJson.lines[0].mainQuota.remaining, 72);
+      assert.equal(linesJson.lines[0].usageHistory['home-internet'].daily[0].used, 8);
+
+      // Generate native PDF report
+      const pdfRes = await fetch(`${base}/api/telecom/report`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(pdfRes.status, 200);
+      assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
+      const pdfText = await pdfRes.text();
+      assert.ok(pdfText.startsWith('%PDF-1.4'));
+      assert.ok(pdfText.includes('Office Line'));
+    } finally {
+      instance.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
