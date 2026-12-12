@@ -548,7 +548,22 @@
     "payDate": "التاريخ",
     "payMethod": "الطريقة",
     "payAmount": "المبلغ",
-    "payBalanceAfter": "الرصيد بعد"
+    "payBalanceAfter": "الرصيد بعد",
+    "lastErrorTitle": "فشل آخر تحديث",
+    "updatePassword": "تحديث كلمة المرور",
+    "borrowedTitle": "باقة سلفني: {{bundle}}",
+    "settleByDate": "يرجى السداد قبل {{date}} لتجنب إيقاف الخدمة.",
+    "frozenTitle": "باقة مجمدة: {{bundle}}",
+    "frozenBody": "هذه الباقة متوقفة مؤقتاً حتى يتم شحن الخط.",
+    "inactiveTitle": "باقة غير نشطة: {{bundle}}",
+    "inactiveBody": "هذه الباقة غير مفعلة حالياً.",
+    "owedAmount": "المبلغ المستحق",
+    "otherBundles": "الباقات الأخرى",
+    "setAsMain": "تعيين كباقة رئيسية",
+    "callsAndSms": "المكالمات والرسائل",
+    "callsTotal": "إجمالي المكالمات",
+    "callsOnnet": "داخل الشبكة",
+    "callsCost": "تكلفة المكالمات"
   },
   "alertsEditor": {
     "title": "تنبيهات وحدود الباقات",

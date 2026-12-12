@@ -548,7 +548,22 @@
     "payDate": "Date",
     "payMethod": "Method",
     "payAmount": "Amount",
-    "payBalanceAfter": "Balance After"
+    "payBalanceAfter": "Balance After",
+    "lastErrorTitle": "Last refresh failed",
+    "updatePassword": "Update Password",
+    "borrowedTitle": "Borrowed bundle: {{bundle}}",
+    "settleByDate": "Settle by {{date}} to avoid interruption.",
+    "frozenTitle": "Frozen bundle: {{bundle}}",
+    "frozenBody": "This bundle is paused until your line is recharged.",
+    "inactiveTitle": "Inactive bundle: {{bundle}}",
+    "inactiveBody": "This bundle is currently inactive.",
+    "owedAmount": "Amount due",
+    "otherBundles": "Other Bundles",
+    "setAsMain": "Set as main",
+    "callsAndSms": "Calls & SMS",
+    "callsTotal": "Total Calls",
+    "callsOnnet": "Same Network",
+    "callsCost": "Call Charges"
   },
   "alertsEditor": {
     "title": "Bundle Alerts & Thresholds",

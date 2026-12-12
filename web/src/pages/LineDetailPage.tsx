@@ -2,17 +2,22 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
   ArrowLeft,
   Bell,
   Calendar,
   ChevronLeft,
   ChevronRight,
   Info,
+  Layers,
+  MessageSquare,
   Pencil,
   Phone,
+  PhoneCall,
   Plus,
   Receipt,
   RefreshCw,
+  Star,
   Trash2,
   TrendingDown,
   Wallet,
@@ -614,6 +619,30 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
     }
   };
 
+  const handleSetMainBundle = async (bundleKey: string) => {
+    if (!canManage) return;
+    setActionError(null);
+    try {
+      await api.updateLine(line.id, { mainBundle: bundleKey });
+      setSelectedBundleKey(bundleKey);
+      await onReload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to set main bundle');
+    }
+  };
+
+  const otherBundles = line.bundles.filter((b) => b.key !== mainQuota?.key);
+  const specialStateBundles = line.bundles.filter(
+    (b) => b.state === 'borrowed' || b.state === 'frozen' || b.state === 'inactive',
+  );
+  const hasConsumption = Boolean(
+    line.consumption &&
+      (line.consumption.calls !== null ||
+        line.consumption.callsOnnet !== null ||
+        line.consumption.callsEgp !== null ||
+        line.consumption.sms !== null),
+  );
+
   const handleQuickToggleReminder = async () => {
     if (!canManage || togglingReminder) return;
     setTogglingReminder(true);
@@ -776,6 +805,92 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
           )}
         </div>
       </div>
+
+      {/* Carrier Fetch Error Banner (matching Klue dashboard.rs notice) */}
+      {line.lastError && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs"
+          style={{
+            backgroundColor: 'var(--status-danger-bg)',
+            border: '1px solid var(--status-danger)',
+            color: 'var(--status-danger)',
+          }}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <div className="font-bold">{t('lineDetail.lastErrorTitle')}</div>
+              <div className="mt-0.5 opacity-90">{line.lastError.message}</div>
+            </div>
+          </div>
+          {canManage && (
+            <div className="flex items-center gap-2">
+              {(line.lastError.type === 'bad_credentials' ||
+                line.lastError.type === 'no_password') && (
+                <button
+                  type="button"
+                  onClick={() => setEditingLine(line)}
+                  className="rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border-default)',
+                  }}
+                >
+                  {t('lineDetail.updatePassword')}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={line.refreshing}
+                onClick={() => void handleRefresh()}
+                className="rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-default)',
+                }}
+              >
+                {t('common.retry')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bundle State Notices (Borrowed / Frozen / Inactive — e.g. Vodafone Flex Borrowed) */}
+      {specialStateBundles.map((sb) => {
+        const bName = lang === 'ar' && sb.nameAr ? sb.nameAr : sb.name;
+        return (
+          <div
+            key={`state-${sb.key}`}
+            className="flex items-start gap-2.5 rounded-xl px-4 py-3 text-xs"
+            style={{
+              backgroundColor: 'var(--status-warn-bg)',
+              border: '1px solid var(--status-warn)',
+              color: 'var(--status-warn)',
+            }}
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <div className="font-bold">
+                {sb.state === 'borrowed'
+                  ? t('lineDetail.borrowedTitle', { bundle: bName })
+                  : sb.state === 'frozen'
+                    ? t('lineDetail.frozenTitle', { bundle: bName })
+                    : t('lineDetail.inactiveTitle', { bundle: bName })}
+              </div>
+              <div className="mt-0.5 opacity-90">
+                {sb.state === 'borrowed' && sb.settleBy
+                  ? t('lineDetail.settleByDate', { date: formatDate(sb.settleBy, lang) })
+                  : sb.state === 'frozen'
+                    ? t('lineDetail.frozenBody')
+                    : t('lineDetail.inactiveBody')}
+              </div>
+            </div>
+          </div>
+        );
+      })}
 
       {actionError && (
         <div
@@ -1187,6 +1302,20 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               </span>
             )}
           </div>
+          {line.owedEgp !== null && line.owedEgp > 0 && (
+            <div
+              className="mt-2 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold tabular-nums"
+              style={{
+                backgroundColor: 'var(--status-warn-bg)',
+                color: 'var(--status-warn)',
+              }}
+            >
+              <span>{t('lineDetail.owedAmount')}:</span>
+              <span dir="ltr">
+                {formatEgp(line.owedEgp)} {t('units.egp')}
+              </span>
+            </div>
+          )}
           {rechargeAmt !== null && rechargeAmt > 0 && (
             <p className="mt-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
               {vatIncluded
@@ -1997,6 +2126,174 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
           </div>
         )}
       </section>
+
+      {/* Other Bundles Grid (Secondary / Social / Minutes / Add-ons) */}
+      {otherBundles.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Layers className="h-4 w-4" style={{ color: 'var(--brand-accent)' }} />
+            <span>{t('lineDetail.otherBundles')}</span>
+          </div>
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+            {otherBundles.map((b) => {
+              const bName = lang === 'ar' && b.nameAr ? b.nameAr : b.name;
+              const bUnit = t(`units.${b.unit}`, { defaultValue: b.unit });
+              const pct = Math.max(0, Math.min(100, b.remainingPct));
+              const dLeft = daysUntil(b.expiresAt);
+              return (
+                <div
+                  key={b.key}
+                  className="flex flex-col justify-between rounded-2xl p-4"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    border: `1px solid ${
+                      b.isLowQuota ? 'var(--status-danger)' : 'var(--border-default)'
+                    }`,
+                  }}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-bold">{bName}</div>
+                        <div className="mt-0.5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {t(`bundleKinds.${b.kind}`, { defaultValue: b.kind })}
+                          {dLeft !== null ? ` · ${t('lineDetail.endsInDays', { count: dLeft })}` : ''}
+                        </div>
+                      </div>
+                      {b.state !== 'active' && (
+                        <span
+                          className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase"
+                          style={{
+                            backgroundColor: 'var(--status-warn-bg)',
+                            color: 'var(--status-warn)',
+                          }}
+                        >
+                          {b.state}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-3 flex items-baseline justify-between gap-2">
+                      <div className="text-lg font-extrabold tabular-nums">
+                        {formatNumber(b.remaining)}{' '}
+                        <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                          / {formatNumber(b.total)} {bUnit}
+                        </span>
+                      </div>
+                      <span
+                        className="text-xs font-bold tabular-nums"
+                        style={{ color: b.isLowQuota ? 'var(--status-danger)' : 'var(--text-muted)' }}
+                      >
+                        {Math.round(pct)}%
+                      </span>
+                    </div>
+
+                    <div
+                      className="mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: 'var(--bg-raised)' }}
+                    >
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${pct}%`,
+                          backgroundColor: b.isLowQuota
+                            ? 'var(--status-danger)'
+                            : 'var(--brand-primary)',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {canManage && (
+                    <div className="mt-3 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void handleSetMainBundle(b.key)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold transition hover:underline cursor-pointer"
+                        style={{ color: 'var(--brand-accent)' }}
+                      >
+                        <Star className="h-3 w-3" />
+                        {t('lineDetail.setAsMain')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Calls & SMS Consumption Card (Vodafone) */}
+      {hasConsumption && line.consumption && (
+        <section
+          className="rounded-2xl p-6"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--border-default)',
+          }}
+        >
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <PhoneCall className="h-4 w-4" style={{ color: 'var(--brand-accent)' }} />
+            <span>{t('lineDetail.callsAndSms')}</span>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
+            {line.consumption.calls !== null && (
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('lineDetail.callsTotal')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {formatNumber(line.consumption.calls)} {t('units.minutes')}
+                </div>
+              </div>
+            )}
+            {line.consumption.callsOnnet !== null && (
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('lineDetail.callsOnnet')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {formatNumber(line.consumption.callsOnnet)} {t('units.minutes')}
+                </div>
+              </div>
+            )}
+            {line.consumption.callsEgp !== null && (
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('lineDetail.callsCost')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {formatEgp(line.consumption.callsEgp)} {t('units.egp')}
+                </div>
+              </div>
+            )}
+            {line.consumption.sms !== null && (
+              <div>
+                <div
+                  className="flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <MessageSquare className="h-3 w-3" />
+                  <span>{t('units.sms')}</span>
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {formatNumber(line.consumption.sms, 0)}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Payments Table Card */}
       <section
