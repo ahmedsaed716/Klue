@@ -5,6 +5,8 @@ import {
   ArrowLeft,
   Bell,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
   Info,
   Pencil,
   Phone,
@@ -22,6 +24,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -134,6 +137,7 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
 
   const [usageTab, setUsageTab] = useState<UsageViewTab>('cycle');
   const [granularity, setGranularity] = useState<CycleGranularity>('hours');
+  const [selectedPeriodIdx, setSelectedPeriodIdx] = useState<number>(-1); // -1 = latest
   const [selectedBundleKey, setSelectedBundleKey] = useState<string>('');
   const [addOpen, setAddOpen] = useState(false);
   const [editingLine, setEditingLine] = useState<NormalizedLine | null>(null);
@@ -160,12 +164,17 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
     return () => setActiveCarrier(null);
   }, [line?.carrier, setActiveCarrier]);
 
-  // Reset selected bundle when switching lines
+  // Reset selected bundle & period index when switching lines or tab
   useEffect(() => {
     if (line) {
       setSelectedBundleKey(line.mainQuota?.key ?? line.bundles[0]?.key ?? '');
+      setSelectedPeriodIdx(-1);
     }
   }, [line?.id]);
+
+  useEffect(() => {
+    setSelectedPeriodIdx(-1);
+  }, [usageTab, selectedBundleKey]);
 
   const activeBundle = useMemo(() => {
     if (!line) return null;
@@ -310,10 +319,128 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       value: Math.round(p.used * 100) / 100,
     }));
 
-    const cycleBars =
+    // Build period list for Cycles or Months drill-down
+    type PeriodDescriptor = {
+      label: string;
+      rangeText: string;
+      startDate: string;
+      endDate: string;
+      used: number;
+      isCurrent: boolean;
+    };
+    const periods: PeriodDescriptor[] =
       usageTab === 'cycles'
-        ? cyclePoints.map((p) => ({ label: p.label, value: p.used }))
-        : monthlyPoints.map((p) => ({ label: p.month, value: p.used }));
+        ? (cyclePoints.length > 0
+            ? cyclePoints
+            : [
+                {
+                  label: 'Current',
+                  startDate:
+                    cycleStats?.startIso.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+                  endDate: line.renewsAt?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+                  used: 0,
+                },
+              ]
+          ).map((c, idx, arr) => ({
+            label: c.label === 'Current' ? formatDate(c.startDate, lang).replace(/^[^,]+,\s*/, '').slice(0, 6) : c.label,
+            rangeText:
+              c.startDate && c.endDate
+                ? `${formatDate(c.startDate, lang).replace(/^[^,]+,\s*/, '')} – ${formatDate(c.endDate, lang).replace(/^[^,]+,\s*/, '')}`
+                : c.label,
+            startDate: c.startDate,
+            endDate: c.endDate || '9999-99-99',
+            used: Math.round(c.used * 100) / 100,
+            isCurrent: idx === arr.length - 1,
+          }))
+        : (monthlyPoints.length > 0
+            ? monthlyPoints
+            : [{ month: new Date().toISOString().slice(0, 7), used: 0 }]
+          ).map((m, idx, arr) => ({
+            label: m.month,
+            rangeText: m.month,
+            startDate: `${m.month}-01`,
+            endDate: `${m.month}-31`,
+            used: Math.round(m.used * 100) / 100,
+            isCurrent: idx === arr.length - 1,
+          }));
+
+    const clampedIdx =
+      periods.length === 0
+        ? 0
+        : selectedPeriodIdx < 0 || selectedPeriodIdx >= periods.length
+          ? periods.length - 1
+          : selectedPeriodIdx;
+    const selectedPeriod = periods[clampedIdx] ?? null;
+
+    // Filter daily & hourly data inside selected period for drill-down metrics & breakdown chart
+    const periodDaily = selectedPeriod
+      ? dailyPoints.filter(
+          (d) => d.date >= selectedPeriod.startDate && d.date <= selectedPeriod.endDate,
+        )
+      : [];
+    const periodHourly = selectedPeriod
+      ? hourlyPoints.filter(
+          (h) => h.date >= selectedPeriod.startDate && h.date <= selectedPeriod.endDate,
+        )
+      : [];
+
+    const periodUsedTotal =
+      periodDaily.length > 0
+        ? Math.round(periodDaily.reduce((s, d) => s + d.used, 0) * 1000) / 1000
+        : selectedPeriod?.used ?? 0;
+    const periodDaysCount =
+      periodDaily.length > 0
+        ? periodDaily.length
+        : selectedPeriod?.isCurrent && cycleStats
+          ? cycleStats.elapsedDays
+          : 1;
+    const periodPerDay = periodDaysCount > 0 ? periodUsedTotal / periodDaysCount : 0;
+
+    let busiestDay: { date: string; used: number } | null = null;
+    for (const d of periodDaily) {
+      if (d.used > 0 && (!busiestDay || d.used > busiestDay.used)) {
+        busiestDay = { date: d.date, used: d.used };
+      }
+    }
+
+    // Aggregate hour-of-day (0..23) across the selected period for Busiest Hour & Hours breakdown
+    const hourOfDayTotals = new Array<number>(24).fill(0);
+    for (const h of periodHourly) {
+      if (h.hour >= 0 && h.hour < 24) {
+        hourOfDayTotals[h.hour] = Math.round((hourOfDayTotals[h.hour] + h.used) * 1000) / 1000;
+      }
+    }
+    let busiestHourIdx = -1;
+    let busiestHourVal = 0;
+    hourOfDayTotals.forEach((v, hr) => {
+      if (v > busiestHourVal) {
+        busiestHourVal = v;
+        busiestHourIdx = hr;
+      }
+    });
+    const busiestHourRange =
+      busiestHourIdx >= 0
+        ? `${String(busiestHourIdx).padStart(2, '0')}:00–${String((busiestHourIdx + 1) % 24).padStart(2, '0')}:00`
+        : null;
+
+    const rawBreakdown =
+      granularity === 'days'
+        ? periodDaily.map((d) => ({
+            label: d.date.slice(8).replace(/^0/, ''),
+            fullDate: d.date,
+            value: d.used,
+          }))
+        : hourOfDayTotals.map((val, hr) => ({
+            label: `${String(hr).padStart(2, '0')}:00`,
+            fullDate: `${String(hr).padStart(2, '0')}:00`,
+            value: val,
+          }));
+    const maxBreakdown = Math.max(0, ...rawBreakdown.map((b) => b.value));
+    const useMbScale = activeBundle.unit === 'gb' && maxBreakdown > 0 && maxBreakdown < 1;
+    const periodBreakdown = rawBreakdown.map((b) => ({
+      label: b.label,
+      value: useMbScale ? Math.round(b.value * 1024) : Math.round(b.value * 100) / 100,
+    }));
 
     const hasThisCycleGraph =
       activeSamples.length >= 2 ||
@@ -328,10 +455,19 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       runsOutBeforeRenewal,
       activeSamples,
       usedBars: granularity === 'hours' ? usedHourlySeries : usedDailySeries,
-      cycleBars,
+      periods,
+      selectedPeriodIdx: clampedIdx,
+      selectedPeriod,
+      periodUsedTotal,
+      periodDaysCount,
+      periodPerDay,
+      busiestDay,
+      busiestHourRange,
+      periodBreakdown,
+      useMbScale,
       hasThisCycleGraph,
     };
-  }, [line, activeBundle, cycleStats, usageTab, granularity, lang, clock]);
+  }, [line, activeBundle, cycleStats, usageTab, granularity, selectedPeriodIdx, lang, clock]);
 
   if (!line) {
     return (
@@ -1087,44 +1223,42 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               })}
             </div>
 
-            {/* Group 2 (when This cycle active): Days | Hours */}
-            {usageTab === 'cycle' && (
-              <div
-                className="inline-flex rounded-lg p-0.5"
-                style={{
-                  backgroundColor: 'var(--bg-raised)',
-                  border: '1px solid var(--border-default)',
-                }}
-              >
-                {(
-                  [
-                    ['days', t('alertsEditor.days')],
-                    ['hours', t('alertsEditor.hours')],
-                  ] as const
-                ).map(([key, label]) => {
-                  const active = granularity === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setGranularity(key)}
-                      className="rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer"
-                      style={{
-                        backgroundColor: active ? 'var(--brand-primary)' : 'transparent',
-                        color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
-                      }}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {/* Group 2: Days | Hours (always visible across This cycle, Cycles, Months) */}
+            <div
+              className="inline-flex rounded-lg p-0.5"
+              style={{
+                backgroundColor: 'var(--bg-raised)',
+                border: '1px solid var(--border-default)',
+              }}
+            >
+              {(
+                [
+                  ['days', t('alertsEditor.days')],
+                  ['hours', t('alertsEditor.hours')],
+                ] as const
+              ).map(([key, label]) => {
+                const active = granularity === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setGranularity(key)}
+                    className="rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer"
+                    style={{
+                      backgroundColor: active ? 'var(--brand-primary)' : 'transparent',
+                      color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
-        {/* Rate Row ABOVE Graph (TODAY if recorded | PER DAY | PER HOUR w/ smart MB | AT THIS RATE) */}
-        {usageMetrics && (
+        {/* Rate Row ABOVE Graph (only on This cycle tab; Cycles/Months have their own 4-col drill-down row below) */}
+        {usageTab === 'cycle' && usageMetrics && (
           <div
             className={`grid grid-cols-2 gap-4 ${
               usageMetrics.todayUsed !== null ? 'lg:grid-cols-4' : 'sm:grid-cols-3'
@@ -1367,26 +1501,248 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               </div>
             </div>
           )
-        ) : usageMetrics && usageMetrics.cycleBars.length >= 1 ? (
-          <div className="h-56 w-full" dir="ltr">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={usageMetrics.cycleBars}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
-                <YAxis tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: 'var(--bg-card)',
-                    borderColor: 'var(--border-default)',
-                    borderRadius: '10px',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                  }}
-                  formatter={(v: number) => [`${formatNumber(v)} ${unitLabel}`, t('card.used')]}
-                />
-                <Bar dataKey="value" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+        ) : usageMetrics && usageMetrics.selectedPeriod ? (
+          /* ── CYCLES / MONTHS DRILL-DOWN VIEW (matching Klue Screenshot) ─── */
+          <div className="space-y-5">
+            {/* Top Overview Bar Chart: USED PER CYCLE / MONTH · UNIT + quota dotted line */}
+            <div className="space-y-1.5">
+              <div
+                className="text-[10px] font-bold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {usageTab === 'cycles'
+                  ? t('lineDetail.usedPerCycle', { unit: unitLabel })
+                  : t('lineDetail.usedPerMonth', { unit: unitLabel })}
+              </div>
+              <div className="h-40 w-full" dir="ltr">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={usageMetrics.periods}
+                    barSize={24}
+                    onClick={(state) => {
+                      if (typeof state?.activeTooltipIndex === 'number') {
+                        setSelectedPeriodIdx(state.activeTooltipIndex);
+                      }
+                    }}
+                  >
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      vertical={false}
+                      stroke="var(--chart-grid)"
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={42}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: 'var(--bg-card)',
+                        borderColor: 'var(--border-default)',
+                        borderRadius: '10px',
+                        color: 'var(--text-primary)',
+                        fontSize: '12px',
+                      }}
+                      formatter={(v: number) => [`${formatNumber(v)} ${unitLabel}`, t('card.used')]}
+                    />
+                    {mainQuota && mainQuota.total > 0 && (
+                      <ReferenceLine
+                        y={mainQuota.total}
+                        stroke="var(--text-muted)"
+                        strokeDasharray="3 3"
+                      />
+                    )}
+                    <Bar dataKey="used" fill="var(--chart-primary)" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* Period Navigator Row (< 8 Dec 2026 – 8 Jan 2027 > · So far) */}
+            <div
+              className="flex flex-wrap items-center gap-2 pt-3"
+              style={{ borderTop: '1px solid var(--border-default)' }}
+            >
+              <button
+                type="button"
+                disabled={usageMetrics.selectedPeriodIdx <= 0}
+                onClick={() => setSelectedPeriodIdx(Math.max(0, usageMetrics.selectedPeriodIdx - 1))}
+                className="rounded-lg p-1 transition hover:opacity-80 disabled:opacity-30 cursor-pointer"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <ChevronLeft className="h-4 w-4 rtl:rotate-180" />
+              </button>
+              <span className="text-sm font-bold">{usageMetrics.selectedPeriod.rangeText}</span>
+              <button
+                type="button"
+                disabled={usageMetrics.selectedPeriodIdx >= usageMetrics.periods.length - 1}
+                onClick={() =>
+                  setSelectedPeriodIdx(
+                    Math.min(usageMetrics.periods.length - 1, usageMetrics.selectedPeriodIdx + 1),
+                  )
+                }
+                className="rounded-lg p-1 transition hover:opacity-80 disabled:opacity-30 cursor-pointer"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <ChevronRight className="h-4 w-4 rtl:rotate-180" />
+              </button>
+              {usageMetrics.selectedPeriod.isCurrent && (
+                <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  · {t('lineDetail.soFar')}
+                </span>
+              )}
+            </div>
+
+            {/* 4-Column Selected Period Metrics: USED | PER DAY | BUSIEST DAY | BUSIEST HOUR */}
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('card.used')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {formatRateAmount(
+                    usageMetrics.periodUsedTotal,
+                    mainQuota?.unit ?? 'gb',
+                    unitLabel,
+                    t('units.mb'),
+                  )}
+                </div>
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {mainQuota && mainQuota.total > 0
+                    ? `${Math.round((usageMetrics.periodUsedTotal / mainQuota.total) * 100)}% ${t(
+                        'lineDetail.ofTotal',
+                        { total: formatNumber(mainQuota.total), unit: unitLabel },
+                      )}`
+                    : '—'}
+                </div>
+              </div>
+
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('lineDetail.perDay')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {formatRateAmount(
+                    usageMetrics.periodPerDay,
+                    mainQuota?.unit ?? 'gb',
+                    unitLabel,
+                    t('units.mb'),
+                  )}
+                </div>
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {t('lineDetail.overDays', { count: usageMetrics.periodDaysCount })}
+                </div>
+              </div>
+
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('lineDetail.busiestDay')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {usageMetrics.busiestDay
+                    ? formatRateAmount(
+                        usageMetrics.busiestDay.used,
+                        mainQuota?.unit ?? 'gb',
+                        unitLabel,
+                        t('units.mb'),
+                      )
+                    : '—'}
+                </div>
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {usageMetrics.busiestDay ? formatDate(usageMetrics.busiestDay.date, lang) : '—'}
+                </div>
+              </div>
+
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('lineDetail.busiestHour')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums" dir="ltr">
+                  {usageMetrics.busiestHourRange || '—'}
+                </div>
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {usageMetrics.busiestHourRange ? t('lineDetail.ofTheDayAllTold') : '—'}
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Breakdown Bar Chart: USED PER DAY / HOUR (auto MB/GB scale) */}
+            {usageMetrics.periodBreakdown.some((b) => b.value > 0) && (
+              <div className="space-y-1.5">
+                <div
+                  className="text-[10px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {granularity === 'days'
+                    ? t('lineDetail.usedPerDay', {
+                        unit: usageMetrics.useMbScale ? t('units.mb') : unitLabel,
+                      })
+                    : t('lineDetail.usedPerHour', {
+                        unit: usageMetrics.useMbScale ? t('units.mb') : unitLabel,
+                      })}
+                </div>
+                <div className="h-36 w-full" dir="ltr">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={usageMetrics.periodBreakdown} barSize={16}>
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        vertical={false}
+                        stroke="var(--chart-grid)"
+                      />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={42}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: 'var(--bg-card)',
+                          borderColor: 'var(--border-default)',
+                          borderRadius: '10px',
+                          color: 'var(--text-primary)',
+                          fontSize: '12px',
+                        }}
+                        formatter={(v: number) => [
+                          `${formatNumber(v)} ${usageMetrics.useMbScale ? t('units.mb') : unitLabel}`,
+                          t('card.used'),
+                        ]}
+                      />
+                      <Bar dataKey="value" fill="var(--chart-primary)" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+
+            <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+              {t('lineDetail.cycleRetentionNote')}
+            </p>
           </div>
         ) : (
           <div
