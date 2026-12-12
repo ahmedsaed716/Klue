@@ -1090,8 +1090,6 @@ pub fn recharge_to_renew(needed: f64, vat_included: bool, lang: Lang) -> String 
     }
 }
 
-/// On the page of a WE landline or mobile line, which Klue reads through the WE account of a
-/// home internet line that has access to it.
 pub fn calls_label(lang: Lang) -> &'static str {
     if is_ar(lang) { "المكالمات" } else { "Calls" }
 }
@@ -1123,6 +1121,8 @@ pub fn calls_detail(c: &Consumption, carrier: Carrier, lang: Lang) -> Option<Str
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// On the page of a WE landline or mobile line, which Klue reads through the WE account of a
+/// home internet line that has access to it.
 pub fn we_access(internet: &str, lang: Lang) -> String {
     let n = format::pretty_number(internet);
     if is_ar(lang) {

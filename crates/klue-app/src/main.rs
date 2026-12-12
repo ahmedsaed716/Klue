@@ -52,6 +52,7 @@ fn main() -> iced::Result {
             tracing::warn!("the old Klue is still running after an update");
         }
         updater::cleanup();
+        updater::update_cli();
     }
 
     // A second launch brings the running one forward.
