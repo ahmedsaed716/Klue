@@ -1,18 +1,26 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
+  ArrowLeft,
   Check,
+  CheckCircle2,
   Eye,
   EyeOff,
   Info,
   Loader2,
+  Lock,
+  Phone,
+  PhoneCall,
   Plus,
   Sparkles,
+  Upload,
+  Wifi,
   X,
 } from 'lucide-react';
-import type { AddLinePayload, DiscoveredLine, LineType } from '../../../shared/types';
+import type { AddLinePayload, Carrier, DiscoveredLine, LineType } from '../../../shared/types';
 import { api } from '../../lib/api';
+import { CarrierLogo } from '../CarrierLogo';
 
 const CARRIER_LINE_TYPES: Record<AddLinePayload['carrier'], LineType[]> = {
   we: ['landline', 'mobile', 'voice'],
@@ -26,8 +34,13 @@ interface AddLineModalProps {
   onAdded: () => void;
 }
 
+type WizardStep = 1 | 2 | 3 | 4;
+
 export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
   const { t } = useTranslation();
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [step, setStep] = useState<WizardStep>(1);
   const [carrier, setCarrier] = useState<AddLinePayload['carrier']>('we');
   const [lineType, setLineType] = useState<LineType>('landline');
   const [number, setNumber] = useState('');
@@ -37,32 +50,58 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Linked-line auto-discovery state
+  // Step 4 Finish + Linked-line discovery state
+  const [addedNumber, setAddedNumber] = useState('');
   const [discovered, setDiscovered] = useState<DiscoveredLine[]>([]);
   const [savedPassword, setSavedPassword] = useState('');
   const [addingKey, setAddingKey] = useState<string | null>(null);
   const [addedKeys, setAddedKeys] = useState<Record<string, boolean>>({});
 
+  // Inline "Import from a file" (.klue / .json) state
+  const [pendingImportPayload, setPendingImportPayload] = useState<unknown | null>(null);
+  const [importPassphrase, setImportPassphrase] = useState('');
+  const [importingFile, setImportingFile] = useState(false);
+  const [importSuccess, setImportSuccess] = useState<string | null>(null);
+
   if (!open) return null;
 
-  const allowedLineTypes = CARRIER_LINE_TYPES[carrier];
-
-  const handleClose = () => {
+  const resetAndClose = () => {
+    setStep(1);
+    setCarrier('we');
+    setLineType('landline');
+    setNumber('');
+    setPassword('');
+    setNickname('');
+    setShowPassword(false);
+    setError(null);
+    setAddedNumber('');
     setDiscovered([]);
     setSavedPassword('');
     setAddingKey(null);
     setAddedKeys({});
-    setError(null);
+    setPendingImportPayload(null);
+    setImportPassphrase('');
+    setImportSuccess(null);
     onClose();
   };
 
-  const handleCarrierChange = (next: AddLinePayload['carrier']) => {
-    setCarrier(next);
-    const allowed = CARRIER_LINE_TYPES[next];
-    if (!allowed.includes(lineType)) {
-      setLineType(allowed[0]);
-    }
+  const handlePickCarrier = (picked: AddLinePayload['carrier']) => {
+    setCarrier(picked);
+    const allowed = CARRIER_LINE_TYPES[picked];
+    setLineType(allowed[0]);
     setError(null);
+    // Vodafone only has Mobile, so jump straight to Step 3 (Sign in)
+    if (allowed.length === 1) {
+      setStep(3);
+    } else {
+      setStep(2);
+    }
+  };
+
+  const handlePickLineType = (lt: LineType) => {
+    setLineType(lt);
+    setError(null);
+    setStep(3);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -79,6 +118,7 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
         password: rawPassword,
         nickname: nickname.trim() || undefined,
       });
+      setAddedNumber(trimmedNumber);
       onAdded();
 
       // Auto-discover sibling lines on the same WE or Orange account
@@ -91,23 +131,19 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
             password: rawPassword,
           });
           const pending = found.filter((d) => !d.alreadyAdded);
-          if (pending.length > 0) {
-            setSavedPassword(rawPassword);
-            setDiscovered(pending);
-            setNumber('');
-            setPassword('');
-            setNickname('');
-            return;
-          }
+          setSavedPassword(rawPassword);
+          setDiscovered(pending);
         } catch {
-          // Discovery is best-effort; ignore errors if the carrier doesn't return sibling lines
+          setDiscovered([]);
         }
+      } else {
+        setDiscovered([]);
       }
 
       setNumber('');
       setPassword('');
       setNickname('');
-      handleClose();
+      setStep(4);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to verify and add line');
     } finally {
@@ -135,31 +171,127 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
     }
   };
 
+  const runImport = async (parsed: unknown, passphrase?: string) => {
+    setImportingFile(true);
+    setError(null);
+    try {
+      const res = await api.importBackup(parsed, passphrase);
+      setPendingImportPayload(null);
+      setImportPassphrase('');
+      setImportSuccess(
+        t('settings.backup.importedMsg', {
+          importedLines: res.importedLines,
+          mergedLines: res.mergedLines,
+          importedGroups: res.importedGroups,
+        }),
+      );
+      onAdded();
+      setStep(4);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to import export file');
+    } finally {
+      setImportingFile(false);
+    }
+  };
+
+  const handleFileChosen = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { seal?: unknown; lines?: Array<{ password?: string }> };
+      const hasSealedPasswords =
+        Boolean(parsed?.seal) &&
+        Array.isArray(parsed?.lines) &&
+        parsed.lines.some((l) => Boolean(l?.password));
+      if (hasSealedPasswords) {
+        setPendingImportPayload(parsed);
+        setImportPassphrase('');
+        return;
+      }
+      await runImport(parsed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid .klue or JSON export file');
+    }
+  };
+
+  const stepTitle = pendingImportPayload
+    ? t('settings.data.unlockTitle')
+    : step === 1
+      ? t('modals.addLine.step1Title')
+      : step === 2
+        ? t('modals.addLine.step2Title')
+        : step === 3
+          ? t('modals.addLine.step3Title', { carrier: t(`carriers.${carrier}`) })
+          : t('modals.addLine.step4Title');
+
+  const stepsMeta: Array<{ num: WizardStep; label: string }> = [
+    { num: 1, label: t('modals.addLine.stepCarrier') },
+    { num: 2, label: t('modals.addLine.stepLine') },
+    { num: 3, label: t('modals.addLine.stepSignIn') },
+    { num: 4, label: t('modals.addLine.stepFinish') },
+  ];
+
+  const carrierCards: Array<{
+    id: Carrier;
+    title: string;
+    subtitle: string;
+    disabled?: boolean;
+  }> = [
+    {
+      id: 'we',
+      title: t('carriers.we'),
+      subtitle: t('modals.addLine.carrierDescWe'),
+    },
+    {
+      id: 'vodafone',
+      title: t('carriers.vodafone'),
+      subtitle: t('modals.addLine.carrierDescVodafone'),
+    },
+    {
+      id: 'orange',
+      title: t('carriers.orange'),
+      subtitle: t('modals.addLine.carrierDescOrange'),
+    },
+    {
+      id: 'etisalat',
+      title: 'e&',
+      subtitle: t('modals.addLine.comingSoon'),
+      disabled: true,
+    },
+  ];
+
+  const allowedLineTypes = CARRIER_LINE_TYPES[carrier];
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]">
       <div
-        className="w-full max-w-lg rounded-2xl shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-2xl shadow-2xl"
         style={{
           backgroundColor: 'var(--bg-card)',
           border: '1px solid var(--border-default)',
         }}
       >
+        {/* Header matching Klue "NEW NUMBER / Which carrier is it?" */}
         <div
-          className="flex items-center justify-between px-5 py-4"
+          className="flex items-start justify-between px-6 py-5"
           style={{ borderBottom: '1px solid var(--border-default)' }}
         >
           <div>
-            <h2 className="text-base font-bold">
-              {discovered.length > 0 ? t('discover.title') : t('modals.addLine.title')}
-            </h2>
-            <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              {discovered.length > 0 ? t('discover.subtitle') : t('modals.addLine.subtitle')}
-            </p>
+            <div
+              className="text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--brand-accent)' }}
+            >
+              {t('modals.addLine.kicker')}
+            </div>
+            <h2 className="mt-0.5 text-xl font-extrabold tracking-tight">{stepTitle}</h2>
           </div>
           <button
             type="button"
-            onClick={handleClose}
-            disabled={submitting}
+            onClick={resetAndClose}
+            disabled={submitting || importingFile}
             className="rounded-lg p-1.5 transition hover:opacity-80 cursor-pointer"
             style={{ color: 'var(--text-muted)' }}
           >
@@ -167,290 +299,535 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
           </button>
         </div>
 
-        {discovered.length > 0 ? (
-          <div className="space-y-4 p-5">
-            <div className="space-y-2.5 max-h-80 overflow-y-auto">
-              {discovered.map((item) => {
-                const key = `${item.carrier}:${item.lineType}:${item.number}`;
-                const isAdded = Boolean(addedKeys[key]);
-                const isAdding = addingKey === key;
-                return (
-                  <div
-                    key={key}
-                    className="flex items-center justify-between gap-3 rounded-xl p-3"
+        {/* 4-Step Progress Indicator (1 Carrier — 2 Line — 3 Sign in — 4 Finish) */}
+        {!pendingImportPayload && (
+          <div className="flex items-center justify-between gap-2 px-6 pt-5 pb-2">
+            {stepsMeta.map((s, idx) => {
+              const active = step === s.num;
+              const done = step > s.num;
+              return (
+                <React.Fragment key={s.num}>
+                  <button
+                    type="button"
+                    disabled={s.num >= step || submitting}
+                    onClick={() => {
+                      if (s.num < step) {
+                        if (s.num === 2 && allowedLineTypes.length === 1) {
+                          setStep(1);
+                        } else {
+                          setStep(s.num);
+                        }
+                      }
+                    }}
+                    className="flex items-center gap-2 text-xs font-semibold transition disabled:cursor-default cursor-pointer"
                     style={{
-                      backgroundColor: 'var(--bg-raised)',
-                      border: '1px solid var(--border-default)',
+                      color: active || done ? 'var(--text-primary)' : 'var(--text-muted)',
                     }}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Sparkles
-                          className="h-3.5 w-3.5 shrink-0"
-                          style={{ color: 'var(--brand-accent)' }}
-                        />
-                        <span className="font-mono text-sm font-bold" dir="ltr">
-                          {item.number}
-                        </span>
-                        <span
-                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                          style={{
-                            backgroundColor: 'var(--brand-primary-subtle)',
-                            color: 'var(--brand-accent)',
-                          }}
-                        >
-                          {t(`carriers.${item.carrier}`)} · {t(`lineTypes.${item.lineType}`)}
-                        </span>
-                      </div>
-                      {(item.packageName || item.mainSummary) && (
-                        <p className="mt-1 truncate text-xs" style={{ color: 'var(--text-muted)' }}>
-                          {[item.packageName, item.mainSummary].filter(Boolean).join(' · ')}
-                        </p>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={isAdded || isAdding}
-                      onClick={() => void handleAddDiscovered(item)}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-70 cursor-pointer"
+                    <span
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold"
                       style={{
-                        backgroundColor: isAdded
-                          ? 'var(--status-ok-bg)'
-                          : 'var(--brand-primary)',
-                        color: isAdded ? 'var(--status-ok)' : 'var(--brand-primary-fg)',
+                        backgroundColor:
+                          active || done ? 'var(--brand-primary)' : 'transparent',
+                        color:
+                          active || done ? 'var(--brand-primary-fg)' : 'var(--text-muted)',
+                        border: `1.5px solid ${
+                          active || done ? 'var(--brand-primary)' : 'var(--border-strong)'
+                        }`,
                       }}
                     >
-                      {isAdding ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : isAdded ? (
-                        <Check className="h-3.5 w-3.5" />
-                      ) : (
-                        <Plus className="h-3.5 w-3.5" />
-                      )}
-                      {isAdded ? t('discover.added') : t('discover.addNow')}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            {error && (
-              <div
-                className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: 'var(--status-danger-bg)',
-                  color: 'var(--status-danger)',
-                }}
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={handleClose}
-                className="rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--brand-primary)',
-                  color: 'var(--brand-primary-fg)',
-                }}
-              >
-                {t('discover.done')}
-              </button>
-            </div>
+                      {done ? <Check className="h-3.5 w-3.5" /> : s.num}
+                    </span>
+                    <span className="hidden sm:inline">{s.label}</span>
+                  </button>
+                  {idx < stepsMeta.length - 1 && (
+                    <div
+                      className="h-px flex-1"
+                      style={{
+                        backgroundColor: done ? 'var(--brand-primary)' : 'var(--border-default)',
+                      }}
+                    />
+                  )}
+                </React.Fragment>
+              );
+            })}
           </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4 p-5">
-            {/* Carrier Picker */}
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold">
-                {t('modals.addLine.carrier')}
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {(['we', 'vodafone', 'orange'] as const).map((c) => {
-                  const active = carrier === c;
-                  return (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => handleCarrierChange(c)}
-                      className="rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer"
-                      style={{
-                        backgroundColor: active ? 'var(--brand-primary)' : 'var(--bg-raised)',
-                        color: active ? 'var(--brand-primary-fg)' : 'var(--text-primary)',
-                        border: `1px solid ${active ? 'var(--brand-primary)' : 'var(--border-default)'}`,
-                      }}
-                    >
-                      {t(`carriers.${c}`)}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+        )}
 
-            {/* Line Type Picker */}
-            <div>
-              <label className="mb-1.5 block text-xs font-semibold">
-                {t('modals.addLine.lineType')}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {allowedLineTypes.map((lt) => {
-                  const active = lineType === lt;
-                  return (
-                    <button
-                      key={lt}
-                      type="button"
-                      onClick={() => setLineType(lt)}
-                      className="rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
-                      style={{
-                        backgroundColor: active ? 'var(--brand-accent)' : 'var(--bg-raised)',
-                        color: active ? 'var(--brand-accent-fg)' : 'var(--text-primary)',
-                        border: `1px solid ${active ? 'var(--brand-accent)' : 'var(--border-default)'}`,
-                      }}
-                    >
-                      {t(`lineTypes.${lt}`)}
-                    </button>
-                  );
-                })}
+        {/* Body */}
+        <div className="p-6">
+          {/* Sealed .klue Passphrase Prompt (triggered by "Import from a file") */}
+          {Boolean(pendingImportPayload) ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runImport(pendingImportPayload, importPassphrase);
+              }}
+              className="space-y-4"
+            >
+              <div className="flex items-start gap-2.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                <Lock className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--brand-accent)' }} />
+                <span>{t('settings.data.unlockBody')}</span>
               </div>
-            </div>
-
-            {/* Helpful Carrier Note */}
-            {(carrier === 'we' || (carrier === 'orange' && lineType === 'landline')) && (
-              <div
-                className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: 'var(--brand-accent-subtle)',
-                  color: 'var(--text-secondary)',
-                }}
-              >
-                <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--brand-accent)' }} />
-                <span>
-                  {carrier === 'orange'
-                    ? t('modals.addLine.hintOrangeDsl')
-                    : t('modals.addLine.hintWe')}
-                </span>
-              </div>
-            )}
-
-            {/* Phone / Landline Number */}
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                {t('modals.addLine.number')}
-              </label>
               <input
-                type="text"
+                type="password"
                 required
-                dir="ltr"
-                value={number}
-                onChange={(e) => setNumber(e.target.value)}
-                placeholder={
-                  carrier === 'we'
-                    ? t('modals.addLine.numberPlaceholderWe')
-                    : t('modals.addLine.numberPlaceholderMobile')
-                }
-                className="w-full rounded-lg px-3 py-2 text-sm outline-none"
+                autoFocus
+                value={importPassphrase}
+                onChange={(e) => setImportPassphrase(e.target.value)}
+                placeholder={t('settings.data.unlockPlaceholder')}
+                className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none"
                 style={{
                   backgroundColor: 'var(--bg-input)',
                   border: '1px solid var(--border-default)',
                   color: 'var(--text-primary)',
                 }}
               />
-            </div>
+              {error && (
+                <div
+                  className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    color: 'var(--status-danger)',
+                  }}
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingImportPayload(null);
+                    setError(null);
+                  }}
+                  className="rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-raised)',
+                    border: '1px solid var(--border-default)',
+                  }}
+                >
+                  {t('modals.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={importingFile}
+                  className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--brand-primary)',
+                    color: 'var(--brand-primary-fg)',
+                  }}
+                >
+                  {importingFile && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {t('settings.data.unlockBtn')}
+                </button>
+              </div>
+            </form>
+          ) : step === 1 ? (
+            /* ── STEP 1: Carrier 2x2 Cards (matching Screenshot) ─────────────── */
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {carrierCards.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    disabled={c.disabled}
+                    onClick={() =>
+                      !c.disabled && handlePickCarrier(c.id as AddLinePayload['carrier'])
+                    }
+                    className="flex flex-col items-start rounded-2xl p-4 text-start transition hover:shadow-md disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-raised)',
+                      border: '1px solid var(--border-default)',
+                    }}
+                  >
+                    <CarrierLogo carrier={c.id} size="lg" />
+                    <div className="mt-3 text-base font-bold">{c.title}</div>
+                    <p className="mt-0.5 text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      {c.subtitle}
+                    </p>
+                  </button>
+                ))}
+              </div>
 
-            {/* Carrier Password */}
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                {t('modals.addLine.password')}
-              </label>
-              <div className="relative">
+              {error && (
+                <div
+                  className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    color: 'var(--status-danger)',
+                  }}
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+            </div>
+          ) : step === 2 ? (
+            /* ── STEP 2: Line Type Picker ────────────────────────────────────── */
+            <div className="space-y-3">
+              {allowedLineTypes.map((lt) => {
+                const Icon = lt === 'mobile' ? Phone : lt === 'voice' ? PhoneCall : Wifi;
+                return (
+                  <button
+                    key={lt}
+                    type="button"
+                    onClick={() => handlePickLineType(lt)}
+                    className="flex w-full items-center gap-3.5 rounded-2xl p-4 text-start transition hover:shadow-sm cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--bg-raised)',
+                      border: '1px solid var(--border-default)',
+                    }}
+                  >
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                      style={{
+                        backgroundColor: 'var(--brand-primary-subtle)',
+                        color: 'var(--brand-accent)',
+                      }}
+                    >
+                      <Icon className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold">{t(`lineTypes.${lt}`)}</div>
+                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {t(`modals.addLine.lineDesc_${lt}`)}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : step === 3 ? (
+            /* ── STEP 3: Sign In Form ────────────────────────────────────────── */
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div
+                className="flex items-center gap-3 rounded-xl px-3.5 py-2.5"
+                style={{
+                  backgroundColor: 'var(--bg-raised)',
+                  border: '1px solid var(--border-default)',
+                }}
+              >
+                <CarrierLogo carrier={carrier} size="sm" />
+                <div className="text-xs font-semibold">
+                  {t(`carriers.${carrier}`)} · {t(`lineTypes.${lineType}`)}
+                </div>
+              </div>
+
+              {(carrier === 'we' || (carrier === 'orange' && lineType === 'landline')) && (
+                <div
+                  className="flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'var(--brand-accent-subtle)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--brand-accent)' }} />
+                  <span>
+                    {carrier === 'orange'
+                      ? t('modals.addLine.hintOrangeDsl')
+                      : t('modals.addLine.hintWe')}
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {t('modals.addLine.number')}
+                </label>
                 <input
-                  type={showPassword ? 'text' : 'password'}
+                  type="text"
                   required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={t('modals.addLine.passwordPlaceholder')}
-                  className="w-full rounded-lg px-3 py-2 pe-10 text-sm outline-none"
+                  autoFocus
+                  dir="ltr"
+                  value={number}
+                  onChange={(e) => setNumber(e.target.value)}
+                  placeholder={
+                    carrier === 'we'
+                      ? t('modals.addLine.numberPlaceholderWe')
+                      : t('modals.addLine.numberPlaceholderMobile')
+                  }
+                  className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none"
                   style={{
                     backgroundColor: 'var(--bg-input)',
                     border: '1px solid var(--border-default)',
                     color: 'var(--text-primary)',
                   }}
                 />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {t('modals.addLine.password')}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={t('modals.addLine.passwordPlaceholder')}
+                    className="w-full rounded-xl px-3.5 py-2.5 pe-10 text-sm outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      border: '1px solid var(--border-default)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((s) => !s)}
+                    className="absolute inset-y-0 end-0 flex items-center px-3 cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold">
+                  {t('modals.addLine.nickname')}
+                </label>
+                <input
+                  type="text"
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  placeholder={t('modals.addLine.nicknamePlaceholder')}
+                  className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              {error && (
+                <div
+                  className="flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    color: 'var(--status-danger)',
+                  }}
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowPassword((s) => !s)}
-                  className="absolute inset-y-0 end-0 flex items-center px-3 cursor-pointer"
-                  style={{ color: 'var(--text-muted)' }}
+                  disabled={submitting}
+                  onClick={() => setStep(allowedLineTypes.length === 1 ? 1 : 2)}
+                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-raised)',
+                    border: '1px solid var(--border-default)',
+                  }}
                 >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
+                  {t('modals.addLine.back')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold transition disabled:opacity-60 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--brand-primary)',
+                    color: 'var(--brand-primary-fg)',
+                  }}
+                >
+                  {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {submitting ? t('modals.addLine.verifying') : t('modals.addLine.submit')}
+                </button>
+              </div>
+            </form>
+          ) : (
+            /* ── STEP 4: Finish + Linked-Line Auto-Discovery ─────────────────── */
+            <div className="space-y-4">
+              <div
+                className="flex items-center gap-3 rounded-xl px-4 py-3.5 text-xs font-medium"
+                style={{
+                  backgroundColor: 'var(--status-ok-bg)',
+                  color: 'var(--status-ok)',
+                }}
+              >
+                <CheckCircle2 className="h-5 w-5 shrink-0" />
+                <span>
+                  {importSuccess ||
+                    t('modals.addLine.addedSuccess', {
+                      number: addedNumber,
+                    })}
+                </span>
+              </div>
+
+              {discovered.length > 0 && (
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="text-xs font-bold">{t('discover.title')}</div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {t('discover.subtitle')}
+                    </p>
+                  </div>
+                  <div className="max-h-60 space-y-2 overflow-y-auto">
+                    {discovered.map((item) => {
+                      const key = `${item.carrier}:${item.lineType}:${item.number}`;
+                      const isAdded = Boolean(addedKeys[key]);
+                      const isAdding = addingKey === key;
+                      return (
+                        <div
+                          key={key}
+                          className="flex items-center justify-between gap-3 rounded-xl p-3"
+                          style={{
+                            backgroundColor: 'var(--bg-raised)',
+                            border: '1px solid var(--border-default)',
+                          }}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <Sparkles
+                                className="h-3.5 w-3.5 shrink-0"
+                                style={{ color: 'var(--brand-accent)' }}
+                              />
+                              <span className="font-mono text-sm font-bold" dir="ltr">
+                                {item.number}
+                              </span>
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                                style={{
+                                  backgroundColor: 'var(--brand-primary-subtle)',
+                                  color: 'var(--brand-accent)',
+                                }}
+                              >
+                                {t(`carriers.${item.carrier}`)} · {t(`lineTypes.${item.lineType}`)}
+                              </span>
+                            </div>
+                            {(item.packageName || item.mainSummary) && (
+                              <p
+                                className="mt-1 truncate text-xs"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {[item.packageName, item.mainSummary].filter(Boolean).join(' · ')}
+                              </p>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isAdded || isAdding}
+                            onClick={() => void handleAddDiscovered(item)}
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition disabled:opacity-70 cursor-pointer"
+                            style={{
+                              backgroundColor: isAdded
+                                ? 'var(--status-ok-bg)'
+                                : 'var(--brand-primary)',
+                              color: isAdded ? 'var(--status-ok)' : 'var(--brand-primary-fg)',
+                            }}
+                          >
+                            {isAdding ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : isAdded ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <Plus className="h-3.5 w-3.5" />
+                            )}
+                            {isAdded ? t('discover.added') : t('discover.addNow')}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {error && (
+                <div
+                  className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    color: 'var(--status-danger)',
+                  }}
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={resetAndClose}
+                  className="rounded-xl px-5 py-2 text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--brand-primary)',
+                    color: 'var(--brand-primary-fg)',
+                  }}
+                >
+                  {t('discover.done')}
                 </button>
               </div>
             </div>
+          )}
+        </div>
 
-            {/* Nickname */}
-            <div>
-              <label className="mb-1 block text-xs font-semibold">
-                {t('modals.addLine.nickname')}
-              </label>
-              <input
-                type="text"
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                placeholder={t('modals.addLine.nicknamePlaceholder')}
-                className="w-full rounded-lg px-3 py-2 text-sm outline-none"
-                style={{
-                  backgroundColor: 'var(--bg-input)',
-                  border: '1px solid var(--border-default)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-            </div>
-
-            {error && (
-              <div
-                className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs"
-                style={{
-                  backgroundColor: 'var(--status-danger-bg)',
-                  color: 'var(--status-danger)',
-                }}
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-2">
+        {/* Footer matching Klue ("Import from a file" on left, "Cancel" on right) */}
+        {!pendingImportPayload && (step === 1 || step === 2) && (
+          <div
+            className="flex items-center justify-between px-6 py-4"
+            style={{ borderTop: '1px solid var(--border-default)' }}
+          >
+            {step === 1 ? (
+              <>
+                <button
+                  type="button"
+                  disabled={importingFile}
+                  onClick={() => importInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold transition hover:underline cursor-pointer"
+                  style={{ color: 'var(--brand-accent)' }}
+                >
+                  {importingFile ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  {t('modals.addLine.importFromFile')}
+                </button>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".klue,application/json,.json"
+                  onChange={handleFileChosen}
+                  className="hidden"
+                />
+              </>
+            ) : (
               <button
                 type="button"
-                onClick={handleClose}
-                disabled={submitting}
-                className="rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--bg-raised)',
-                  color: 'var(--text-primary)',
-                  border: '1px solid var(--border-default)',
-                }}
+                onClick={() => setStep(1)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
               >
-                {t('modals.cancel')}
+                <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
+                {t('modals.addLine.back')}
               </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition disabled:opacity-60 cursor-pointer"
-                style={{
-                  backgroundColor: 'var(--brand-primary)',
-                  color: 'var(--brand-primary-fg)',
-                }}
-              >
-                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {submitting ? t('modals.addLine.verifying') : t('modals.addLine.submit')}
-              </button>
-            </div>
-          </form>
+            )}
+
+            <button
+              type="button"
+              onClick={resetAndClose}
+              className="rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-raised)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border-default)',
+              }}
+            >
+              {t('modals.cancel')}
+            </button>
+          </div>
         )}
       </div>
     </div>
