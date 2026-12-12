@@ -371,6 +371,12 @@ h2 { margin: 12px 0 16px; font-size: clamp(38px, 5.2vw, 64px); font-weight: 800;
 .soon-tag.new { background: var(--yellow); color: var(--ink); }
 .dests { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
 .dests span { padding: 8px 14px; border: 2px solid var(--dark-line); border-radius: 999px; font-weight: 700; font-size: 14px; }
+.keys { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+.key-row { display: flex; align-items: center; gap: 10px; padding: 11px 14px; border: 2px solid var(--dark-line); border-radius: 14px; font-size: 14px; }
+.key-row b { font-weight: 800; }
+.key-row span { color: var(--on-dark-muted); }
+.key-row em { margin-left: auto; color: var(--on-dark-muted); font-size: 12px; font-style: normal; font-weight: 800; white-space: nowrap; }
+.key-row em.on { color: var(--yellow); }
 .terminal {
   margin: auto 0 0;
   padding: 16px 18px;
@@ -382,6 +388,8 @@ h2 { margin: 12px 0 16px; font-size: clamp(38px, 5.2vw, 64px); font-weight: 800;
 }
 .terminal .p { color: var(--yellow); }
 .terminal .ok { color: #8bd99b; }
+/* Bars drawn in CSS: not every monospace font has the block characters klue-cli prints. */
+.terminal .bar { display: inline-block; height: 0.85em; border-radius: 2px; background: currentColor; vertical-align: -0.1em; }
 .chat { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
 .bubble { max-width: 88%; padding: 10px 14px; border-radius: 16px; font-size: 14px; line-height: 1.4; }
 .bubble.me { align-self: flex-end; border-bottom-right-radius: 5px; background: #2f7be5; color: #fff; font-family: ui-monospace, Menlo, Consolas, monospace; }

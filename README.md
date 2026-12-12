@@ -81,17 +81,32 @@ curl -fsSL https://raw.githubusercontent.com/karimawi/Klue/main/crates/klue-serv
 
 It backs the data up first, and puts the old version back if the new one doesn't come up with the same key. More in [docs/server.md](docs/server.md), including [what the update does](docs/server.md#updating) and how to do it by hand.
 
+## klue-cli
+
+Everything Klue does, from a terminal. It comes with the app and with Klue Server's image, and works on the same lines: through the app while it's open, on its data while it's closed, or on the server.
+
+```sh
+klue-cli                                  # your lines and what's left
+klue-cli refresh                          # refresh them now
+klue-cli stats home --months              # a line's usage, month by month
+klue-cli --json lines                     # the same lines, for scripts
+klue-cli server keys add Mom --line mom   # a sub key that shows one line
+```
+
+[docs/cli.md](docs/cli.md) goes through every command.
+
 ## Screenshots
 
 | | |
 | --- | --- |
-| ![Home](docs/screenshots/home.png) | ![Add a number](docs/screenshots/add-number.png) |
-| ![Usage per day](docs/screenshots/usage-days.png) | ![Usage per hour, dark theme](docs/screenshots/usage-hours-dark.png) |
-| ![Match theme, low quota](docs/screenshots/match-we-low-quota.png) | ![Dark theme, Vodafone](docs/screenshots/dark-vodafone.png) |
-| ![Bundles and payments](docs/screenshots/vodafone-bundles-payments.png) | ![Arabic](docs/screenshots/arabic-rtl.png) |
-| ![Alerts](docs/screenshots/alerts.png) | ![Borrowed Flex bundle](docs/screenshots/vodafone-flex-borrowed.png) |
-| ![Klue Server in Settings](docs/screenshots/server.png) | ![Telegram in Settings](docs/screenshots/server-telegram.png) |
-| <img src="docs/screenshots/tray-quick-view.png" alt="Tray quick view" width="240"> | |
+| ![Home](docs/screenshots/home.png) | ![Usage by month](docs/screenshots/usage-months.png) |
+| ![Usage per day](docs/screenshots/usage-days.png) | ![A month hour by hour, dark theme](docs/screenshots/usage-hours-dark.png) |
+| ![A Vodafone bundle with its rollover and gift inside, dark theme](docs/screenshots/dark-vodafone.png) | ![Calls and messages on Vodafone](docs/screenshots/vodafone-calls.png) |
+| ![Bundles and payments](docs/screenshots/vodafone-bundles-payments.png) | ![Borrowed Flex bundle](docs/screenshots/vodafone-flex-borrowed.png) |
+| ![Match theme, low quota](docs/screenshots/match-we-low-quota.png) | ![Arabic](docs/screenshots/arabic-rtl.png) |
+| ![Alerts at two points](docs/screenshots/alerts.png) | ![Add a number](docs/screenshots/add-number.png) |
+| ![Klue Server in Settings](docs/screenshots/server.png) | ![Sub keys in Settings](docs/screenshots/sub-keys.png) |
+| ![Telegram in Settings](docs/screenshots/server-telegram.png) | <img src="docs/screenshots/tray-quick-view.png" alt="Tray quick view" width="240"> |
 
 ## Download
 
