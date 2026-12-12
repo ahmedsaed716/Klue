@@ -435,9 +435,23 @@ export interface DiscoveredLine {
   alreadyAdded: boolean;
 }
 
-// ── Internet Speed Test ──────────────────────────────────────────────────────
+// ── Internet Speed Test (Browser-Side, VPS-Safe) ─────────────────────────────
 
 export type SpeedTestPhase = 'idle' | 'ping' | 'download' | 'upload' | 'done' | 'error';
+
+export type SpeedTestTarget = 'cloudflare' | 'server';
+
+export interface SaveSpeedTestPayload {
+  lineId?: string | null;
+  lineLabel?: string | null;
+  downloadMbps: number;
+  uploadMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  bytesUsed: number;
+  serverLocation?: string | null;
+  publicIp?: string | null;
+}
 
 export interface SpeedTestResult {
   id: string;

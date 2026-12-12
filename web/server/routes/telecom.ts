@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import type {
@@ -29,7 +30,6 @@ import {
 import { CarrierFetchError } from '../engine/http.js';
 import type { NativeTelecomEngine } from '../engine/nativeEngine.js';
 import { TransferError } from '../engine/transfer.js';
-import { runInternetSpeedTest } from '../engine/speedTest.js';
 
 interface RawKlueServerSettings {
   name: string;
@@ -1193,75 +1193,147 @@ export function createTelecomRouter(
     res.status(204).end();
   });
 
-  // ── Live Internet Speed Test (Cloudflare Edge + SQLite History) ─────────────
+  // ── Browser-Side Internet Speed Test (VPS-Safe Probes + SQLite History) ─────
+  // Pre-allocated incompressible chunk for same-origin VPS fallback download tests.
+  const speedTestChunk = crypto.randomBytes(65_536);
+
+  const extractClientIp = (req: Request): string | null => {
+    const xff = req.headers['x-forwarded-for'];
+    const raw = Array.isArray(xff)
+      ? xff[0]
+      : typeof xff === 'string'
+        ? xff.split(',')[0]?.trim()
+        : req.socket.remoteAddress ?? '';
+    const cleaned = raw.replace(/^::ffff:/, '').trim();
+    return cleaned || null;
+  };
+
   router.get('/speedtest/history', requireAuth(), requirePermission('telecom_view'), (req, res) => {
     const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
-    const lineId = typeof req.query.lineId === 'string' && req.query.lineId.trim()
-      ? req.query.lineId.trim()
-      : undefined;
+    const lineId =
+      typeof req.query.lineId === 'string' && req.query.lineId.trim()
+        ? req.query.lineId.trim()
+        : undefined;
     res.json({ tests: db.listSpeedTests(limit, lineId) });
   });
 
-  router.get(
-    '/speedtest/run',
-    requireAuth({ allowQueryToken: true }),
+  // Same-origin lightweight endpoints used when the browser tests against the Portal Server
+  // (or as automatic fallback if Cloudflare edge is blocked by a local firewall).
+  router.get('/speedtest/ping', requireAuth(), requirePermission('telecom_view'), (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.json({ ok: true, ts: Date.now(), clientIp: extractClientIp(req) });
+  });
+
+  router.get('/speedtest/download', requireAuth(), requirePermission('telecom_view'), (req, res) => {
+    const requested = Math.floor(Number(req.query.bytes) || 1_000_000);
+    const totalBytes = Math.min(10_000_000, Math.max(0, Number.isFinite(requested) ? requested : 0));
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(totalBytes));
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (totalBytes === 0) {
+      res.end();
+      return;
+    }
+
+    let remaining = totalBytes;
+    const writeMore = () => {
+      while (remaining > 0 && !res.destroyed) {
+        const len = Math.min(speedTestChunk.length, remaining);
+        const slice = len === speedTestChunk.length ? speedTestChunk : speedTestChunk.subarray(0, len);
+        remaining -= len;
+        if (!res.write(slice)) {
+          res.once('drain', writeMore);
+          return;
+        }
+      }
+      if (!res.writableEnded && !res.destroyed) res.end();
+    };
+    writeMore();
+  });
+
+  router.post('/speedtest/upload', requireAuth(), requirePermission('telecom_view'), (req, res) => {
+    const maxBytes = 10_500_000;
+    let receivedBytes = 0;
+    let failed = false;
+
+    req.on('data', (chunk: Buffer) => {
+      receivedBytes += chunk.length;
+      if (receivedBytes > maxBytes && !failed) {
+        failed = true;
+        res.status(413).json({ error: 'Upload probe exceeds maximum size' });
+        req.destroy();
+      }
+    });
+    req.on('end', () => {
+      if (failed || res.writableEnded) return;
+      res.setHeader('Cache-Control', 'no-store, no-transform');
+      res.json({ ok: true, receivedBytes });
+    });
+    req.on('error', () => {
+      if (!res.writableEnded) res.status(499).end();
+    });
+  });
+
+  router.post(
+    '/speedtest/results',
+    requireAuth(),
     requirePermission('telecom_manage'),
-    async (req, res) => {
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders?.();
+    (req, res) => {
+      const body = req.body ?? {};
+      const downloadMbps = Number(body.downloadMbps);
+      const uploadMbps = Number(body.uploadMbps);
+      const pingMs = Number(body.pingMs);
+      const jitterMs = Number(body.jitterMs);
+      const bytesUsed = Math.max(0, Math.round(Number(body.bytesUsed) || 0));
+
+      if (
+        !Number.isFinite(downloadMbps) ||
+        downloadMbps < 0 ||
+        !Number.isFinite(uploadMbps) ||
+        uploadMbps < 0 ||
+        !Number.isFinite(pingMs) ||
+        pingMs < 0 ||
+        !Number.isFinite(jitterMs) ||
+        jitterMs < 0
+      ) {
+        res.status(400).json({ error: 'Invalid speed test metrics' });
+        return;
+      }
 
       const lineId =
-        typeof req.query.lineId === 'string' && req.query.lineId.trim()
-          ? req.query.lineId.trim()
-          : null;
+        typeof body.lineId === 'string' && body.lineId.trim() ? body.lineId.trim() : null;
       const lineLabel =
-        typeof req.query.lineLabel === 'string' && req.query.lineLabel.trim()
-          ? req.query.lineLabel.trim()
+        typeof body.lineLabel === 'string' && body.lineLabel.trim()
+          ? body.lineLabel.trim().slice(0, 140)
           : null;
+      const serverLocation =
+        typeof body.serverLocation === 'string' && body.serverLocation.trim()
+          ? body.serverLocation.trim().slice(0, 120)
+          : null;
+      const publicIp =
+        typeof body.publicIp === 'string' && body.publicIp.trim()
+          ? body.publicIp.trim().slice(0, 80)
+          : extractClientIp(req);
 
-      const controller = new AbortController();
-      req.on('close', () => controller.abort());
+      const saved = db.insertSpeedTest({
+        lineId,
+        lineLabel,
+        downloadMbps: Math.round(downloadMbps * 100) / 100,
+        uploadMbps: Math.round(uploadMbps * 100) / 100,
+        pingMs: Math.round(pingMs * 10) / 10,
+        jitterMs: Math.round(jitterMs * 10) / 10,
+        bytesUsed,
+        serverLocation,
+        publicIp,
+      });
 
-      const sendEvent = (payload: Record<string, unknown>) => {
-        if (!res.writableEnded) {
-          res.write(`data: ${JSON.stringify(payload)}\n\n`);
-        }
-      };
+      nativeEngine?.logs.info(
+        'speedtest',
+        `Browser speed test saved: ${saved.downloadMbps} Mbps down / ${saved.uploadMbps} Mbps up / ${saved.pingMs} ms ping (${saved.serverLocation || 'Browser'})`,
+      );
 
-      try {
-        nativeEngine?.logs.info('speedtest', 'Starting live internet speed test...');
-        const measurement = await runInternetSpeedTest({
-          signal: controller.signal,
-          onProgress: (evt) => sendEvent(evt as unknown as Record<string, unknown>),
-        });
-        const saved = db.insertSpeedTest({
-          lineId,
-          lineLabel,
-          ...measurement,
-        });
-        nativeEngine?.logs.info(
-          'speedtest',
-          `Completed: ${saved.downloadMbps} Mbps down / ${saved.uploadMbps} Mbps up / ${saved.pingMs} ms ping`,
-        );
-        sendEvent({
-          type: 'done',
-          phase: 'done',
-          progress: 100,
-          ...measurement,
-          result: saved,
-        });
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          const message = err instanceof Error ? err.message : 'Speed test failed';
-          nativeEngine?.logs.error('speedtest', message);
-          sendEvent({ type: 'error', phase: 'error', progress: 0, error: message });
-        }
-      } finally {
-        if (!res.writableEnded) res.end();
-      }
+      res.status(201).json({ test: saved });
     },
   );
 

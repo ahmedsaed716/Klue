@@ -27,12 +27,14 @@ import {
 import type {
   SpeedTestPhase,
   SpeedTestResult,
+  SpeedTestTarget,
   TelecomLinesResponse,
 } from '../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import { api } from '../lib/api';
+import { api, getStoredToken } from '../lib/api';
 import { formatBytes, formatDateTime, formatNumber } from '../lib/format';
+import { runBrowserSpeedTest } from '../lib/speedTestClient';
 
 interface SpeedTestPageProps {
   linesData: TelecomLinesResponse | null;
@@ -114,6 +116,7 @@ export function SpeedTestPage({ linesData }: SpeedTestPageProps) {
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [selectedLineId, setSelectedLineId] = useState<string>('');
   const [filterLineId, setFilterLineId] = useState<string>('');
+  const [target, setTarget] = useState<SpeedTestTarget>('cloudflare');
 
   // Live run state
   const [phase, setPhase] = useState<SpeedTestPhase>('idle');
@@ -128,7 +131,7 @@ export function SpeedTestPage({ linesData }: SpeedTestPageProps) {
   const [publicIp, setPublicIp] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const stopRef = useRef<(() => void) | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const lines = useMemo(
     () => (linesData?.lines ?? []).filter((l) => !l.archived),
     [linesData?.lines],
@@ -155,14 +158,14 @@ export function SpeedTestPage({ linesData }: SpeedTestPageProps) {
 
   useEffect(() => {
     return () => {
-      stopRef.current?.();
+      abortRef.current?.abort();
     };
   }, []);
 
   const isRunning = phase === 'ping' || phase === 'download' || phase === 'upload';
 
-  const handleStart = () => {
-    if (isRunning || !canManage) return;
+  const handleStart = async () => {
+    if (isRunning) return;
     setError(null);
     setPhase('ping');
     setProgress(2);
@@ -173,53 +176,79 @@ export function SpeedTestPage({ linesData }: SpeedTestPageProps) {
     setJitterMs(null);
     setBytesUsed(null);
 
-    stopRef.current = api.runSpeedTestStream(
-      {
-        lineId: taggedLine?.id ?? null,
-        lineLabel: taggedLine ? `${taggedLine.displayName} (${taggedLine.prettyNumber})` : null,
-      },
-      (evt) => {
-        setPhase(evt.phase);
-        setProgress(evt.progress);
-        if (evt.pingMs !== undefined) setPingMs(evt.pingMs);
-        if (evt.jitterMs !== undefined) setJitterMs(evt.jitterMs);
-        if (evt.downloadMbps !== undefined) setDownloadMbps(evt.downloadMbps);
-        if (evt.uploadMbps !== undefined) setUploadMbps(evt.uploadMbps);
-        if (evt.bytesUsed !== undefined) setBytesUsed(evt.bytesUsed);
-        if (evt.serverLocation !== undefined) setServerLocation(evt.serverLocation);
-        if (evt.publicIp !== undefined) setPublicIp(evt.publicIp);
+    const controller = new AbortController();
+    abortRef.current = controller;
 
-        if (evt.phase === 'download' && evt.currentMbps !== undefined) {
-          setCurrentMbps(evt.currentMbps);
-        } else if (evt.phase === 'upload' && evt.currentMbps !== undefined) {
-          setCurrentMbps(evt.currentMbps);
-        } else if (evt.type === 'done' && evt.result) {
-          setCurrentMbps(evt.result.downloadMbps);
-          setDownloadMbps(evt.result.downloadMbps);
-          setUploadMbps(evt.result.uploadMbps);
-          setPingMs(evt.result.pingMs);
-          setJitterMs(evt.result.jitterMs);
-          setBytesUsed(evt.result.bytesUsed);
-          setServerLocation(evt.result.serverLocation);
-          setPublicIp(evt.result.publicIp);
-          stopRef.current = null;
-          void loadHistory();
-        } else if (evt.type === 'error') {
-          setError(evt.error || t('speedTest.failed'));
-          stopRef.current = null;
+    try {
+      const measured = await runBrowserSpeedTest({
+        target,
+        authToken: getStoredToken(),
+        allowFallback: target === 'cloudflare',
+        signal: controller.signal,
+        onProgress: (evt) => {
+          setPhase(evt.phase);
+          setProgress(evt.progress);
+          if (evt.pingMs !== undefined) setPingMs(evt.pingMs);
+          if (evt.jitterMs !== undefined) setJitterMs(evt.jitterMs);
+          if (evt.downloadMbps !== undefined) setDownloadMbps(evt.downloadMbps);
+          if (evt.uploadMbps !== undefined) setUploadMbps(evt.uploadMbps);
+          if (evt.bytesUsed !== undefined) setBytesUsed(evt.bytesUsed);
+          if (evt.serverLocation !== undefined) setServerLocation(evt.serverLocation);
+          if (evt.publicIp !== undefined) setPublicIp(evt.publicIp);
+          if (
+            (evt.phase === 'download' || evt.phase === 'upload') &&
+            evt.currentMbps !== undefined
+          ) {
+            setCurrentMbps(evt.currentMbps);
+          }
+        },
+      });
+
+      if (controller.signal.aborted) return;
+
+      setPhase('done');
+      setProgress(100);
+      setCurrentMbps(measured.downloadMbps);
+      setDownloadMbps(measured.downloadMbps);
+      setUploadMbps(measured.uploadMbps);
+      setPingMs(measured.pingMs);
+      setJitterMs(measured.jitterMs);
+      setBytesUsed(measured.bytesUsed);
+      setServerLocation(measured.serverLocation ?? null);
+      setPublicIp(measured.publicIp ?? null);
+
+      if (canManage) {
+        try {
+          await api.saveSpeedTestResult({
+            lineId: taggedLine?.id ?? null,
+            lineLabel: taggedLine ? `${taggedLine.displayName} (${taggedLine.prettyNumber})` : null,
+            downloadMbps: measured.downloadMbps,
+            uploadMbps: measured.uploadMbps,
+            pingMs: measured.pingMs,
+            jitterMs: measured.jitterMs,
+            bytesUsed: measured.bytesUsed,
+            serverLocation: measured.serverLocation ?? null,
+            publicIp: measured.publicIp ?? null,
+          });
+          await loadHistory();
+        } catch {
+          // Display measured speeds even if saving history fails
         }
-      },
-      (errMsg) => {
-        setPhase('error');
-        setError(errMsg);
-        stopRef.current = null;
-      },
-    );
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setPhase('error');
+      setError(err instanceof Error ? err.message : t('speedTest.failed'));
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
   };
 
   const handleStop = () => {
-    stopRef.current?.();
-    stopRef.current = null;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setPhase('idle');
     setProgress(0);
     setCurrentMbps(0);
@@ -340,6 +369,44 @@ export function SpeedTestPage({ linesData }: SpeedTestPageProps) {
               label={phaseLabel}
             />
 
+            {/* Test Target Switcher (Browser -> Cloudflare Edge vs Browser -> Portal Server) */}
+            <div className="w-full max-w-xs space-y-1.5">
+              <label
+                className="block text-xs font-semibold"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                {t('speedTest.targetLabel')}
+              </label>
+              <div
+                className="grid grid-cols-2 gap-1 rounded-xl p-1"
+                style={{
+                  backgroundColor: 'var(--bg-raised)',
+                  border: '1px solid var(--border-default)',
+                }}
+              >
+                {(['cloudflare', 'server'] as const).map((mode) => {
+                  const active = target === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => setTarget(mode)}
+                      className="rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+                      style={{
+                        backgroundColor: active ? 'var(--brand-primary)' : 'transparent',
+                        color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {mode === 'cloudflare'
+                        ? t('speedTest.targetCloudflare')
+                        : t('speedTest.targetServer')}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Optional Line Tag Selector */}
             <div className="w-full max-w-xs space-y-1.5">
               <label
@@ -368,38 +435,38 @@ export function SpeedTestPage({ linesData }: SpeedTestPageProps) {
               </select>
             </div>
 
-            {canManage && (
-              <div className="flex items-center gap-2">
-                {isRunning ? (
-                  <button
-                    type="button"
-                    onClick={handleStop}
-                    className="inline-flex items-center gap-2 rounded-xl px-6 py-2.5 text-sm font-bold transition cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--status-danger-bg)',
-                      color: 'var(--status-danger)',
-                      border: '1px solid var(--status-danger)',
-                    }}
-                  >
-                    <Square className="h-4 w-4 fill-current" />
-                    {t('speedTest.stopBtn')}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleStart}
-                    className="inline-flex items-center gap-2 rounded-xl px-7 py-2.5 text-sm font-bold shadow-xs transition hover:opacity-90 cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--brand-primary)',
-                      color: 'var(--brand-primary-fg)',
-                    }}
-                  >
-                    <Play className="h-4 w-4 fill-current" />
-                    {phase === 'done' ? t('speedTest.runAgainBtn') : t('speedTest.startBtn')}
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="flex items-center gap-2">
+              {isRunning ? (
+                <button
+                  key="stop"
+                  type="button"
+                  onClick={handleStop}
+                  className="inline-flex items-center gap-2 rounded-xl px-6 py-2.5 text-sm font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    color: 'var(--status-danger)',
+                    border: '1px solid var(--status-danger)',
+                  }}
+                >
+                  <Square className="h-4 w-4 fill-current" />
+                  {t('speedTest.stopBtn')}
+                </button>
+              ) : (
+                <button
+                  key="start"
+                  type="button"
+                  onClick={() => void handleStart()}
+                  className="inline-flex items-center gap-2 rounded-xl px-7 py-2.5 text-sm font-bold shadow-xs hover:opacity-90 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--brand-primary)',
+                    color: 'var(--brand-primary-fg)',
+                  }}
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  {phase === 'done' ? t('speedTest.runAgainBtn') : t('speedTest.startBtn')}
+                </button>
+              )}
+            </div>
 
             {error && (
               <div

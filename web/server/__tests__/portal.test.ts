@@ -30,7 +30,7 @@ import {
 } from '../engine/carriers/vodafone.js';
 import { parseOrangeDate, parseOrangeDslUsage } from '../engine/carriers/orange.js';
 import { WeCaptchaOnnxSolver } from '../engine/captchaModel.js';
-import { runInternetSpeedTest } from '../engine/speedTest.js';
+import { runBrowserSpeedTest } from '../../src/lib/speedTestClient.js';
 
 function generateSelfSignedCert(): { certPem: string; keyPem: string; fingerprint: string } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'klue-test-cert-'));
@@ -1071,24 +1071,24 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
       assert.ok(logsJson.logs.length >= 2);
       assert.ok(logsJson.logs.some((l) => l.target === 'transfer'));
 
-      // 10. Internet Speed Test engine + SQLite history CRUD against local mock edge server
+      // 10. Browser-side Speed Test (Cloudflare edge + Portal Server probes + SQLite history CRUD)
       const mockEdge = http.createServer((req, res) => {
         const u = new URL(req.url || '/', 'http://127.0.0.1');
-        if (u.pathname === '/cdn-cgi/trace') {
-          res.writeHead(200, { 'Content-Type': 'text/plain' });
-          res.end('ip=197.55.1.10\ncolo=CAI\n');
-          return;
-        }
         if (u.pathname === '/__down') {
           const n = Math.min(256_000, Math.max(0, Number(u.searchParams.get('bytes')) || 0));
-          res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Access-Control-Allow-Origin': '*',
+            'cf-meta-ip': '197.55.1.10',
+            'cf-meta-colo': 'CAI',
+          });
           res.end(Buffer.alloc(n, 0x61));
           return;
         }
         if (u.pathname === '/__up') {
           req.resume();
           req.on('end', () => {
-            res.writeHead(200);
+            res.writeHead(200, { 'Access-Control-Allow-Origin': '*' });
             res.end('ok');
           });
           return;
@@ -1099,25 +1099,50 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
       await new Promise<void>((resolve) => mockEdge.listen(0, '127.0.0.1', resolve));
       const edgePort = (mockEdge.address() as { port: number }).port;
       try {
+        // 10a. Cloudflare Edge browser-side test
         const phases: string[] = [];
-        const measured = await runInternetSpeedTest({
-          baseUrl: `http://127.0.0.1:${edgePort}`,
+        const cfMeasured = await runBrowserSpeedTest({
+          target: 'cloudflare',
+          cloudflareBaseUrl: `http://127.0.0.1:${edgePort}`,
           downloadStages: [32_000, 128_000],
           uploadStages: [32_000, 64_000],
           onProgress: (e) => phases.push(e.phase),
         });
-        assert.equal(measured.serverLocation, 'Cloudflare (CAI)');
-        assert.equal(measured.publicIp, '197.55.1.10');
-        assert.ok(measured.downloadMbps > 0);
-        assert.ok(measured.uploadMbps > 0);
+        assert.equal(cfMeasured.usedTarget, 'cloudflare');
+        assert.equal(cfMeasured.serverLocation, 'Cloudflare (CAI)');
+        assert.equal(cfMeasured.publicIp, '197.55.1.10');
+        assert.ok(cfMeasured.downloadMbps > 0);
+        assert.ok(cfMeasured.uploadMbps > 0);
         assert.ok(phases.includes('ping') && phases.includes('download') && phases.includes('upload'));
 
-        // Save & read & delete via SQLite + HTTP API
-        const saved = instance.db.insertSpeedTest({
-          lineId,
-          lineLabel: 'Branch 1',
-          ...measured,
+        // 10b. Portal Server browser-side test (same-origin VPS endpoints)
+        const srvMeasured = await runBrowserSpeedTest({
+          target: 'server',
+          portalBaseUrl: base,
+          authToken: token,
+          downloadStages: [32_000, 128_000],
+          uploadStages: [32_000, 64_000],
         });
+        assert.equal(srvMeasured.usedTarget, 'server');
+        assert.ok(srvMeasured.downloadMbps > 0);
+        assert.ok(srvMeasured.uploadMbps > 0);
+
+        // 10c. Save via POST /api/telecom/speedtest/results, list, and delete
+        const saveRes = await fetch(`${base}/api/telecom/speedtest/results`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            lineId,
+            lineLabel: 'Branch 1',
+            ...cfMeasured,
+          }),
+        });
+        assert.equal(saveRes.status, 201);
+        const { test: saved } = (await saveRes.json()) as {
+          test: { id: string; serverLocation: string };
+        };
+        assert.equal(saved.serverLocation, 'Cloudflare (CAI)');
+
         const histRes = await fetch(`${base}/api/telecom/speedtest/history`, {
           headers: authHeaders,
         });
@@ -1125,7 +1150,6 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
         const histJson = (await histRes.json()) as { tests: Array<{ id: string; serverLocation: string }> };
         assert.equal(histJson.tests.length, 1);
         assert.equal(histJson.tests[0].id, saved.id);
-        assert.equal(histJson.tests[0].serverLocation, 'Cloudflare (CAI)');
 
         const delSpeedRes = await fetch(`${base}/api/telecom/speedtest/${encodeURIComponent(saved.id)}`, {
           method: 'DELETE',
