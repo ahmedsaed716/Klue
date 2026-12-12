@@ -1,0 +1,218 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ============================================================================
+   Semantic Theme Tokens — Dual Brand (Odoo | Paradigm) x Dual Mode (Light | Dark)
+   Zero hardcoded brand hex colors in components; every component uses these vars.
+   ============================================================================ */
+
+:root,
+html[data-brand="odoo"] {
+  --bg-page: #F1F1F1;
+  --bg-card: #FFFFFF;
+  --bg-raised: #F8F9FA;
+  --bg-input: #FFFFFF;
+  --bg-hover: #ECEEF2;
+  --border-default: #E2E5EC;
+  --border-strong: #CBD2DF;
+
+  --text-primary: #1F2430;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+
+  --brand-primary: #714B67;
+  --brand-primary-hover: #5E3D55;
+  --brand-primary-fg: #FFFFFF;
+  --brand-primary-subtle: rgba(113, 75, 103, 0.12);
+
+  --brand-accent: #017E84;
+  --brand-accent-hover: #01656A;
+  --brand-accent-fg: #FFFFFF;
+  --brand-accent-subtle: rgba(1, 126, 132, 0.12);
+
+  --sidebar-bg: #2C2C2C;
+  --sidebar-border: #3B3B3B;
+  --sidebar-text: #D4D7DD;
+  --sidebar-text-muted: #9CA3AF;
+  --sidebar-hover: #3A3A3A;
+  --sidebar-active-bg: #714B67;
+  --sidebar-active-fg: #FFFFFF;
+
+  --chart-primary: #714B67;
+  --chart-secondary: #017E84;
+  --chart-grid: #E2E5EC;
+
+  --status-ok: #15803D;
+  --status-ok-bg: rgba(21, 128, 61, 0.12);
+  --status-warn: #B45309;
+  --status-warn-bg: rgba(180, 83, 9, 0.12);
+  --status-danger: #DC2626;
+  --status-danger-bg: rgba(220, 38, 38, 0.12);
+}
+
+html.dark,
+html.dark[data-brand="odoo"] {
+  --bg-page: #262a36;
+  --bg-card: #2e3343;
+  --bg-raised: #363c4e;
+  --bg-input: #262a36;
+  --bg-hover: #3c4357;
+  --border-default: #424a61;
+  --border-strong: #535d78;
+
+  --text-primary: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+
+  --brand-primary: #D8B3DC;
+  --brand-primary-hover: #E5C8E8;
+  --brand-primary-fg: #1F1824;
+  --brand-primary-subtle: rgba(216, 179, 220, 0.16);
+
+  --brand-accent: #2CC5CC;
+  --brand-accent-hover: #3DD4DB;
+  --brand-accent-fg: #0D2224;
+  --brand-accent-subtle: rgba(44, 197, 204, 0.15);
+
+  --sidebar-bg: #1e212b;
+  --sidebar-border: #33394b;
+  --sidebar-text: #D6DAE6;
+  --sidebar-text-muted: #8E97AD;
+  --sidebar-hover: #2d3242;
+  --sidebar-active-bg: #714B67;
+  --sidebar-active-fg: #FFFFFF;
+
+  --chart-primary: #D8B3DC;
+  --chart-secondary: #2CC5CC;
+  --chart-grid: #424a61;
+
+  --status-ok: #4ADE80;
+  --status-ok-bg: rgba(74, 222, 128, 0.14);
+  --status-warn: #FBBF24;
+  --status-warn-bg: rgba(251, 191, 36, 0.14);
+  --status-danger: #F87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.14);
+}
+
+html[data-brand="paradigm"] {
+  --bg-page: #F2F6F5;
+  --bg-card: #FFFFFF;
+  --bg-raised: #EBF3F1;
+  --bg-input: #FFFFFF;
+  --bg-hover: #E2EEEC;
+  --border-default: #D2E3DF;
+  --border-strong: #B4CFC9;
+
+  --text-primary: #0A2024;
+  --text-secondary: #2C4C52;
+  --text-muted: #547278;
+
+  --brand-primary: #B2F24C;
+  --brand-primary-hover: #9FE236;
+  --brand-primary-fg: #0A1A0A;
+  --brand-primary-subtle: rgba(178, 242, 76, 0.24);
+
+  --brand-accent: #0F8A79;
+  --brand-accent-hover: #096B5D;
+  --brand-accent-fg: #FFFFFF;
+  --brand-accent-subtle: rgba(15, 138, 121, 0.12);
+
+  --sidebar-bg: #0C3A40;
+  --sidebar-border: #17525A;
+  --sidebar-text: #D9EFEA;
+  --sidebar-text-muted: #8FB8B3;
+  --sidebar-hover: #144B52;
+  --sidebar-active-bg: #B2F24C;
+  --sidebar-active-fg: #0A1A0A;
+
+  --chart-primary: #0F8A79;
+  --chart-secondary: #096B5D;
+  --chart-grid: #D2E3DF;
+
+  --status-ok: #096B5D;
+  --status-ok-bg: rgba(15, 138, 121, 0.14);
+  --status-warn: #B45309;
+  --status-warn-bg: rgba(180, 83, 9, 0.12);
+  --status-danger: #DC2626;
+  --status-danger-bg: rgba(220, 38, 38, 0.12);
+}
+
+html.dark[data-brand="paradigm"] {
+  --bg-page: #072226;
+  --bg-card: #0C3A40;
+  --bg-raised: #124A52;
+  --bg-input: #082B30;
+  --bg-hover: #16565F;
+  --border-default: #1E5E67;
+  --border-strong: #2B7782;
+
+  --text-primary: #ECF7F5;
+  --text-secondary: #C1DFDC;
+  --text-muted: #8BB6B3;
+
+  --brand-primary: #B2F24C;
+  --brand-primary-hover: #C2F76C;
+  --brand-primary-fg: #0A1A0A;
+  --brand-primary-subtle: rgba(178, 242, 76, 0.18);
+
+  --brand-accent: #2CC4AF;
+  --brand-accent-hover: #0F8A79;
+  --brand-accent-fg: #06211D;
+  --brand-accent-subtle: rgba(44, 196, 175, 0.16);
+
+  --sidebar-bg: #061D21;
+  --sidebar-border: #144249;
+  --sidebar-text: #D7EEEC;
+  --sidebar-text-muted: #7FA9A6;
+  --sidebar-hover: #0E343A;
+  --sidebar-active-bg: #B2F24C;
+  --sidebar-active-fg: #0A1A0A;
+
+  --chart-primary: #B2F24C;
+  --chart-secondary: #2CC4AF;
+  --chart-grid: #1E5E67;
+
+  --status-ok: #B2F24C;
+  --status-ok-bg: rgba(178, 242, 76, 0.16);
+  --status-warn: #FBBF24;
+  --status-warn-bg: rgba(251, 191, 36, 0.16);
+  --status-danger: #F87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.16);
+}
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html[lang="ar"],
+  html[dir="rtl"] {
+    font-family: 'Cairo', 'Inter', system-ui, sans-serif;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+  }
+}
+
+/* Custom thin scrollbars matching theme */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
