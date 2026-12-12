@@ -52,6 +52,7 @@ fn main() -> iced::Result {
             tracing::warn!("the old Klue is still running after an update");
         }
         updater::cleanup();
+        updater::update_cli();
     }
 
     // A second launch brings the running one forward.
@@ -74,6 +75,9 @@ fn main() -> iced::Result {
     }
     let dir = store.dir().to_path_buf();
     let shared = shared::new(store, demo);
+    if !demo {
+        instance::serve(shared.clone(), &dir);
+    }
     // Connected to Klue Server: the lines are there, and this copy follows it.
     server::resume(&shared, &dir);
     app::run(shared, minimized || quick_view, quick_view, debug)

@@ -15,6 +15,7 @@ case "$name" in
 windows-*)
     mkdir -p "$stage/Klue"
     cp "$release/klue.exe" "$stage/Klue/Klue.exe"
+    cp "$release/klue-cli.exe" "$stage/Klue/klue-cli.exe"
     cp LICENSE "$stage/Klue/LICENSE.txt"
     (cd "$stage" && 7z a -tzip "../Klue-$version-$name.zip" Klue >/dev/null)
     ;;
@@ -23,6 +24,8 @@ macos-*)
     app="$stage/Klue.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$release/klue" "$app/Contents/MacOS/klue"
+    # The CLI rides along; docs/cli.md says how to put it on the PATH.
+    cp "$release/klue-cli" "$app/Contents/MacOS/klue-cli"
     sed "s/@VERSION@/$version/g" packaging/macos/Info.plist >"$app/Contents/Info.plist"
     iconset="$stage/Klue.iconset"
     mkdir -p "$iconset"
@@ -47,7 +50,7 @@ macos-*)
 linux-*)
     dir="$stage/klue-$version"
     mkdir -p "$dir"
-    cp "$release/klue" "$dir/klue"
+    cp "$release/klue" "$release/klue-cli" "$dir/"
     cp LICENSE packaging/linux/klue.desktop "$dir/"
     cp crates/klue-app/icons/klue-256.png "$dir/klue.png"
     tar -C "$stage" -czf "dist/Klue-$version-$name.tar.gz" "klue-$version"

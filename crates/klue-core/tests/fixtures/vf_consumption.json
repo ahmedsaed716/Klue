@@ -1,0 +1,58 @@
+[
+ {
+  "ratedProductUsage": [
+   {
+    "taxIncludedRatingAmount": 4.2
+   }
+  ],
+  "type": "VOICE",
+  "usageCharacteristic": [
+   {
+    "name": "quantity",
+    "value": "95.5"
+   }
+  ]
+ },
+ {
+  "ratedProductUsage": [
+   {
+    "taxIncludedRatingAmount": 0.21
+   }
+  ],
+  "type": "SMS",
+  "usageCharacteristic": [
+   {
+    "name": "quantity",
+    "value": "3"
+   }
+  ]
+ },
+ {
+  "ratedProductUsage": [
+   {
+    "taxIncludedRatingAmount": 0
+   }
+  ],
+  "type": "CONTENT",
+  "usageCharacteristic": [
+   {
+    "name": "quantity",
+    "value": "0"
+   }
+  ]
+ },
+ {
+  "ratedProductUsage": [
+   {
+    "taxIncludedRatingAmount": 9.3
+   }
+  ],
+  "type": "MI",
+  "usageCharacteristic": [
+   {
+    "name": "quantity",
+    "value": "51200"
+   }
+  ]
+ }
+]

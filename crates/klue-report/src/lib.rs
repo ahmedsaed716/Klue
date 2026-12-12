@@ -150,6 +150,31 @@ mod tests {
     }
 
     #[test]
+    fn a_consolidated_bundle_draws_its_parts() {
+        let data = klue_engine::demo::data();
+        // The demo's Vodafone line has a rollover and a gift beside its bundle.
+        let phone = data.accounts.iter().find(|a| a.nickname.as_deref() == Some("My phone")).unwrap();
+        let shown = phone.consolidated().unwrap();
+        let look = look(Lang::En);
+        let svg = line::image(&shown, &look).finish();
+        // The bundle's own in yellow, the rollover and the gift in brighter shades of it.
+        assert!(svg.contains(look::YELLOW) && svg.contains(&svg::brighter(look::YELLOW, 1)) && svg.contains(&svg::brighter(look::YELLOW, 2)));
+        assert!(svg.contains("+ Plus Rollover"));
+        assert!(svg.contains("Calls: "));
+        if let Ok(dir) = std::env::var("KLUE_REPORT_OUT") {
+            for lang in [Lang::En, Lang::Ar] {
+                let look = super::tests::look(lang);
+                let tag = if lang == Lang::Ar { "ar" } else { "en" };
+                std::fs::write(format!("{dir}/line-consolidated-{tag}.png"), line_png(&shown, &look).unwrap()).unwrap();
+                let we = data.accounts[0].consolidated().unwrap();
+                let cards = [Card::main(&shown.id), Card::main(&we.id)];
+                let pairs: Vec<(&Card, &Account)> = vec![(&cards[0], &shown), (&cards[1], &we)];
+                std::fs::write(format!("{dir}/home-consolidated-{tag}.png"), home_png("My lines", &pairs, &look).unwrap()).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn pictures_and_reports_are_made_in_both_languages() {
         let accounts = lines();
         let out = std::env::var("KLUE_REPORT_OUT").ok();

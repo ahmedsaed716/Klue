@@ -105,6 +105,9 @@ pub struct Settings {
     pub accepted_disclaimer: Option<String>,
     /// Recharge amounts with VAT (what's paid at the counter) instead of the carriers' prices.
     pub vat_included: bool,
+    /// Related bundles shown as one: add-ons, rollovers and gifts with the bundle they add to
+    /// ([`Usage::consolidated`]).
+    pub consolidate: bool,
 }
 
 impl Default for Settings {
@@ -121,6 +124,7 @@ impl Default for Settings {
             skipped_update: None,
             accepted_disclaimer: None,
             vat_included: false,
+            consolidate: true,
         }
     }
 }
@@ -365,6 +369,9 @@ pub struct Account {
     /// Usage samples for the graphs.
     #[serde(default)]
     pub history: crate::history::History,
+    /// Usage by day and hour, and the renewals, kept after history lets them go.
+    #[serde(default, skip_serializing_if = "crate::stats::Stats::is_empty")]
+    pub stats: crate::stats::Stats,
 }
 
 impl Account {
@@ -388,6 +395,7 @@ impl Account {
             created_at: Utc::now(),
             main_bundle: None,
             history: Default::default(),
+            stats: Default::default(),
         }
     }
 
@@ -433,6 +441,25 @@ impl Account {
         self.alerts.bundles.get(&bundle.key).cloned().unwrap_or_else(|| BundleAlert::default_for(bundle, is_main))
     }
 
+    /// The line with related bundles consolidated ([`Usage::consolidated`]); a consolidated
+    /// bundle's history and statistics add its parts' up. `None` when nothing joins anything.
+    pub fn consolidated(&self) -> Option<Account> {
+        let raw = self.usage.as_ref()?;
+        let usage = raw.consolidated()?;
+        let mut out = self.clone();
+        for b in usage.bundles.iter().filter(|b| !b.parts.is_empty()) {
+            let unit = |key: &str| raw.bundles.iter().find(|r| r.key == key).map_or(b.unit, |r| r.unit);
+            let series: Vec<(&[crate::history::Sample], Unit)> = b.parts.iter().map(|p| (self.history.samples(&p.key), unit(&p.key))).collect();
+            out.history.bundles.insert(b.key.clone(), crate::history::sum(&series, b.unit));
+            let ledgers: Vec<(&crate::stats::Ledger, Unit)> = b.parts.iter().filter_map(|p| Some((self.stats.ledger(&p.key)?, unit(&p.key)))).collect();
+            if !ledgers.is_empty() {
+                out.stats.bundles.insert(b.key.clone(), crate::stats::Stats::sum(&ledgers, b.unit));
+            }
+        }
+        out.usage = Some(usage);
+        Some(out)
+    }
+
     /// The main quota (the user's pick, or the default).
     pub fn main_bundle(&self) -> Option<&Bundle> {
         self.usage.as_ref().and_then(|u| u.main_for(self.main_bundle.as_deref()))
@@ -449,6 +476,7 @@ impl Account {
         }
         keep_sizes(self.usage.as_ref(), &mut usage);
         self.history.record(usage.fetched_at, &usage.bundles);
+        self.stats.update(&self.history, usage.bundles.iter().map(|b| b.key.as_str()), usage.fetched_at, None);
         let main = usage.main_for(self.main_bundle.as_deref()).map(|m| m.key.clone());
         for b in &usage.bundles {
             if !self.alerts.bundles.contains_key(&b.key) {
@@ -459,6 +487,17 @@ impl Account {
         self.last_error = None;
         self.blocked_until = None;
         self.last_attempt = Some(Utc::now());
+    }
+
+    /// Takes in another copy's history and statistics of this line: days this copy hasn't
+    /// counted come from that one, and what its readings change is worked out again.
+    pub fn take_history(&mut self, history: &crate::history::History, stats: &crate::stats::Stats) {
+        self.history.merge(history);
+        self.stats.fill(stats);
+        let since = history.bundles.values().filter_map(|s| s.first()).map(|s| s.at).min();
+        let now = self.history.bundles.values().filter_map(|s| s.last()).map(|s| s.at).max().unwrap_or_else(Utc::now);
+        let keys: Vec<String> = self.history.bundles.keys().cloned().collect();
+        self.stats.update(&self.history, keys.iter().map(String::as_str), now, since);
     }
 
     /// Resets every alert to `defaults`; alerts already sent can fire again.
@@ -961,6 +1000,31 @@ impl AppData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_consolidated_bundles_history_adds_up_its_parts() {
+        use crate::{BundleKind, BundleState, history::Sample, model::LineInfo};
+        let bundle = |key: &str, kind, unit, total, remaining| Bundle {
+            key: key.into(), kind, name: key.into(), name_ar: None, unit, total, remaining, starts_at: None, expires_at: None, state: BundleState::Active, settle_by: None, parts: Vec::new(),
+        };
+        let mut a = Account::new(Carrier::We, LineType::Landline, "0223456789".into());
+        a.usage = Some(Usage {
+            owner_name: None, package_name: None, package_name_ar: None, balance_egp: None, owed_egp: None, renewal_egp: None,
+            bundles: vec![bundle("super", BundleKind::Data, Unit::Gb, 140.0, 90.0), bundle("topup", BundleKind::Addon, Unit::Mb, 5120.0, 2048.0)],
+            subscribed_at: None, renews_at: None, fetched_at: Utc::now(), info: LineInfo::default(), payments: None, consumption: None,
+        });
+        let now = Utc::now();
+        let at = |h: i64| now - chrono::Duration::hours(10 - h);
+        a.history.bundles.insert("super".into(), vec![Sample { at: at(0), remaining: 100.0, total: 140.0 }, Sample { at: at(2), remaining: 90.0, total: 140.0 }]);
+        // The top-up came later, and recorded nothing when it hadn't changed.
+        a.history.bundles.insert("topup".into(), vec![Sample { at: at(1), remaining: 5120.0, total: 5120.0 }, Sample { at: at(2), remaining: 2048.0, total: 5120.0 }]);
+        let shown = a.consolidated().unwrap();
+        let samples: Vec<_> = shown.history.samples("super").iter().map(|s| (s.remaining, s.total)).collect();
+        assert_eq!(samples, [(100.0, 140.0), (105.0, 145.0), (92.0, 145.0)]);
+        // The stored line is untouched.
+        assert_eq!(a.history.samples("super").len(), 2);
+        assert_eq!(a.usage.as_ref().unwrap().bundles.len(), 2);
+    }
     use crate::BundleKind;
 
     fn bundle(total: f64, remaining: f64) -> Bundle {
@@ -976,6 +1040,7 @@ mod tests {
             expires_at: None,
             state: Default::default(),
             settle_by: None,
+            parts: Vec::new(),
         }
     }
 
@@ -1255,6 +1320,7 @@ mod tests {
             fetched_at: Utc::now(),
             info: Default::default(),
             payments: None,
+            consumption: None,
         }
     }
 

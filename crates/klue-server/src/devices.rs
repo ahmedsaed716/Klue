@@ -29,18 +29,20 @@ impl Devices {
         Self { path, known: Mutex::new(known), live: Arc::default(), saved_at: Mutex::new(Utc::now()) }
     }
 
-    /// A request from `id`. New devices and new names or versions are saved at once.
-    pub fn seen(&self, id: &str, name: &str, version: Option<&str>) {
+    /// A request from `id`, with the sub key `key` or the server's own. New devices and new
+    /// names, versions or keys are saved at once.
+    pub fn seen(&self, id: &str, name: &str, version: Option<&str>, key: Option<&str>) {
         let now = Utc::now();
         let save = {
             let Ok(mut known) = self.known.lock() else { return };
             let device = known.entry(id.to_string()).or_insert_with(|| {
-                tracing::info!("a new device: {name}");
-                Device { id: id.to_string(), name: String::new(), version: None, first_seen: now, last_seen: now, connected: false }
+                tracing::info!("a new device: {name}{}", if key.is_some() { ", with a sub key" } else { "" });
+                Device { id: id.to_string(), name: String::new(), version: None, first_seen: now, last_seen: now, connected: false, key: None }
             });
-            let changed = device.name != name || device.version.as_deref() != version;
+            let changed = device.name != name || device.version.as_deref() != version || device.key.as_deref() != key;
             device.name = name.to_string();
             device.version = version.map(String::from);
+            device.key = key.map(String::from);
             device.last_seen = now;
             changed || self.saved_at.lock().is_ok_and(|at| now - *at > SAVE_EVERY)
         };
@@ -75,6 +77,18 @@ impl Devices {
         }
         out.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.last_seen.cmp(&a.last_seen)));
         out
+    }
+
+    /// Forgets the devices that used sub key `key`, once it's revoked.
+    pub fn forget_key(&self, key: &str) {
+        let gone = self.known.lock().is_ok_and(|mut known| {
+            let before = known.len();
+            known.retain(|_, d| d.key.as_deref() != Some(key));
+            known.len() != before
+        });
+        if gone {
+            self.save();
+        }
     }
 
     fn save(&self) {

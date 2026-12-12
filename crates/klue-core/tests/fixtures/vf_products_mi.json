@@ -1,0 +1,113 @@
+[
+ {
+  "@type": "Rollover",
+  "id": "MI_XC_ROLLOVER",
+  "description": "XConnect Rollover Basic Quota",
+  "productSpecification": {
+   "name": "New Plus Bundle Rollover quota"
+  },
+  "status": "Active",
+  "productTerm": [
+   {
+    "@baseType": "Data",
+    "@type": "Data",
+    "name": "MBRollover",
+    "quota": {
+     "amount": 500,
+     "consumed": 1500,
+     "total": 2000,
+     "units": "MB"
+    },
+    "validFor": {
+     "startDateTime": 1793491200000,
+     "endDateTime": 1798502400000
+    }
+   }
+  ]
+ },
+ {
+  "@type": "quota",
+  "id": "467",
+  "description": "Extra Quota On Internet Bundle Upgrade",
+  "productSpecification": {
+   "name": "Extra Quota On Internet Bundle Upgrade"
+  },
+  "status": "Active",
+  "productTerm": [
+   {
+    "@baseType": "Data",
+    "@type": "Data",
+    "name": "MB",
+    "quota": {
+     "amount": 4750,
+     "consumed": 0,
+     "total": 4750,
+     "units": "MB"
+    },
+    "validFor": {
+     "startDateTime": 1796083200000
+    }
+   }
+  ]
+ },
+ {
+  "@type": "basic",
+  "id": "Plus_XC_98",
+  "description": "New Plus Bundle 98LE-4750Mega",
+  "productSpecification": {
+   "name": "Plus 98"
+  },
+  "status": "Active",
+  "productTerm": [
+   {
+    "@baseType": "Data",
+    "@type": "Data",
+    "name": "MB",
+    "quota": {
+     "amount": 4630,
+     "consumed": 120,
+     "total": 4750,
+     "units": "MB"
+    },
+    "validFor": {
+     "startDateTime": 1796083200000,
+     "endDateTime": 1798502400000
+    }
+   }
+  ]
+ },
+ {
+  "@type": "MI_Toggle",
+  "id": "MI_Toggle",
+  "description": "Automatic Bundle Renewal",
+  "productSpecification": {
+   "name": "Automatic Bundle Renewal"
+  },
+  "status": "Active"
+ },
+ {
+  "@type": "MI2Min_Toggle",
+  "id": "MI2Min_Toggle",
+  "description": "Megabytes to Minutes",
+  "productSpecification": {
+   "name": "Megabytes to Minutes"
+  },
+  "status": "Active",
+  "productTerm": [
+   {
+    "@baseType": "MBs_to_Minutes",
+    "@type": "MBs_to_Minutes",
+    "name": "MBs",
+    "quota": {
+     "amount": 590,
+     "consumed": 10,
+     "total": 600,
+     "units": "MBS"
+    },
+    "validFor": {
+     "startDateTime": 1790812800000
+    }
+   }
+  ]
+ }
+]

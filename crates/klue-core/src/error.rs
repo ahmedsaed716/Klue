@@ -43,10 +43,35 @@ pub enum FetchError {
     NoPassword,
 }
 
+/// The detail of a network error when this computer has no internet at all (see
+/// [`crate::net::internet`]). A detail rather than a kind of its own, so older apps and
+/// servers still read it: they only see a network error.
+const NO_INTERNET: &str = "this computer isn't connected to the internet";
+/// The same, found by Klue Server while signing in for an app.
+const SERVER_NO_INTERNET: &str = "Klue Server isn't connected to the internet";
+
 impl FetchError {
     /// Errors where retrying soon won't help.
     pub fn is_auth_problem(&self) -> bool {
         matches!(self, FetchError::BadCredentials)
+    }
+
+    /// The carrier couldn't be reached because nothing can be: there's no internet here.
+    pub fn no_internet() -> Self {
+        FetchError::Network(NO_INTERNET.into())
+    }
+
+    pub fn is_no_internet(&self) -> bool {
+        matches!(self, FetchError::Network(detail) if detail == NO_INTERNET)
+    }
+
+    /// [`FetchError::no_internet`] as an app tells it when the server found it.
+    pub fn server_no_internet() -> Self {
+        FetchError::Network(SERVER_NO_INTERNET.into())
+    }
+
+    pub fn is_server_no_internet(&self) -> bool {
+        matches!(self, FetchError::Network(detail) if detail == SERVER_NO_INTERNET)
     }
 }
 
@@ -57,5 +82,22 @@ impl From<wreq::Error> for FetchError {
         } else {
             FetchError::Network(e.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_internet_is_still_a_network_error_on_the_wire() {
+        let json = serde_json::to_string(&FetchError::no_internet()).unwrap();
+        assert!(json.contains(r#""type":"network""#), "{json}");
+        let back: FetchError = serde_json::from_str(&json).unwrap();
+        assert!(back.is_no_internet());
+        assert!(!FetchError::Network("connection reset".into()).is_no_internet());
+        assert!(!FetchError::BadCredentials.is_no_internet());
+        assert!(!FetchError::server_no_internet().is_no_internet());
+        assert!(FetchError::server_no_internet().is_server_no_internet());
     }
 }

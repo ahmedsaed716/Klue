@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/klue-core", "crates/klue-engine", "crates/klue-report", "crates/klue-server", "crates/klue-app"]
+members = ["crates/klue-core", "crates/klue-engine", "crates/klue-client", "crates/klue-report", "crates/klue-server", "crates/klue-app", "crates/klue-cli"]
 default-members = ["crates/klue-app"]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.92"
 license = "GPL-3.0-only"
@@ -14,6 +14,7 @@ repository = "https://github.com/karimawi/Klue"
 [workspace.dependencies]
 klue-core = { path = "crates/klue-core", default-features = false }
 klue-engine = { path = "crates/klue-engine" }
+klue-client = { path = "crates/klue-client" }
 
 chrono = { version = "0.4.45", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

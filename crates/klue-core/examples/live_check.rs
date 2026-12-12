@@ -125,6 +125,10 @@ fn report(u: &Usage) {
             or_dash(&b.name_ar),
         );
     }
+    if let Some(c) = &u.consumption {
+        let n = |v: Option<f64>| v.map(|v| format!("{v}")).unwrap_or_else(|| "—".into());
+        println!("  used:       calls {} min ({} to the network's own) · {} EGP · sms {}", n(c.calls), n(c.calls_onnet), n(c.calls_egp), n(c.sms));
+    }
     match &u.payments {
         None => println!("  payments:   unavailable"),
         Some(list) if list.is_empty() => println!("  payments:   none"),

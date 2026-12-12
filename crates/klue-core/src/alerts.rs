@@ -119,12 +119,14 @@ mod tests {
                 expires_at: Some(now + renews_in),
                 state: Default::default(),
                 settle_by: None,
+                parts: Vec::new(),
             }],
             subscribed_at: None,
             renews_at: Some(now + renews_in),
             fetched_at: now,
             info: Default::default(),
             payments: None,
+            consumption: None,
         }, &Default::default());
         a
     }

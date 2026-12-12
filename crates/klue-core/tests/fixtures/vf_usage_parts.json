@@ -1,0 +1,145 @@
+[
+ {
+  "@type": "Tariff",
+  "id": "723",
+  "bucket": [
+   {
+    "bucketBalance": [
+     {
+      "@type": "Remaining",
+      "remainingValue": {
+       "amount": 8.4,
+       "units": "LE"
+      }
+     }
+    ],
+    "bucketCounter": [
+     {
+      "@type": "Used",
+      "value": {
+       "amount": -840
+      }
+     }
+    ]
+   }
+  ],
+  "relatedParty": {
+   "@type": "Individual",
+   "@referredType": "Subscriber"
+  }
+ },
+ {
+  "@type": "DATA",
+  "bucket": [
+   {
+    "usageType": "DATA",
+    "product": [
+     {
+      "id": "900000001",
+      "name": "Plus Rollover",
+      "@baseType": "Product"
+     },
+     {
+      "id": "900000002",
+      "name": "MILC Upgrade With Extra Quota For Super Pass Bundles",
+      "@baseType": "Product"
+     },
+     {
+      "id": "200001",
+      "name": "New Plus Bundle 98 LE- 4750Mega (Flex inactive/Mass)",
+      "@baseType": "Product"
+     }
+    ],
+    "bucketBalance": [
+     {
+      "@type": "Remaining",
+      "remainingValue": {
+       "amount": 9880,
+       "units": "MB"
+      },
+      "validFor": {
+       "endDateTime": "2026-12-29T00:00:00.000+0000"
+      }
+     }
+    ],
+    "bucketCounter": [
+     {
+      "@type": "Used",
+      "level": "Local",
+      "value": {
+       "amount": 1620,
+       "units": "MB"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "@type": "OTHERS",
+  "bucket": [
+   {
+    "usageType": "mbs_to_minutes",
+    "product": [
+     {
+      "id": "900000003",
+      "name": "MI_Minutes_Conversion_Optin",
+      "@baseType": "Product"
+     }
+    ],
+    "bucketBalance": [
+     {
+      "@type": "Remaining",
+      "remainingValue": {
+       "amount": 590,
+       "units": "MBs"
+      }
+     }
+    ],
+    "bucketCounter": [
+     {
+      "@type": "Used",
+      "level": "Local",
+      "value": {
+       "amount": 10,
+       "units": "MBs"
+      }
+     }
+    ]
+   },
+   {
+    "usageType": "monetary",
+    "product": [
+     {
+      "id": "Shared Pool",
+      "name": "ACP/RX",
+      "@baseType": "Product"
+     }
+    ],
+    "bucketBalance": [
+     {
+      "@type": "Remaining",
+      "remainingValue": {
+       "amount": 50000,
+       "units": "PT"
+      }
+     }
+    ],
+    "bucketCounter": [
+     {
+      "@type": "Used",
+      "level": "Local",
+      "value": {
+       "amount": 999999,
+       "units": "PT"
+      }
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "@type": "DSL",
+  "bucket": []
+ }
+]

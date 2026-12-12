@@ -128,7 +128,8 @@ pub fn money(v: f64) -> String {
     grouped(v, 2)
 }
 
-fn grouped(v: f64, decimals: usize) -> String {
+/// With thousands separators and `decimals` places: "1,310", "12.50".
+pub fn grouped(v: f64, decimals: usize) -> String {
     let fixed = format!("{:.*}", decimals, v.abs());
     let (int, frac) = fixed.split_once('.').unwrap_or((&fixed, ""));
     let int: i64 = int.parse().unwrap_or(0);

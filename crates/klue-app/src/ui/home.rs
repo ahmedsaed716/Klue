@@ -195,11 +195,14 @@ pub fn strip<'a>(ctx: &Ctx<'a>) -> El<'a> {
             }
         })
         .collect();
-    let add = button(ctx.row(vec![ctx.icon(Icon::Plus, 15.0, p.mu), ctx.text(s.new_group, 13.0, Weight::Normal, p.mu).into()]).spacing(8))
-        .padding([8, 12])
-        .style(theme::ghost(p.mu, p.bg, 10.0))
-        .on_press(Message::OpenModal(ModalKind::Group(None)));
-    items.push(container(add).padding(ctx.pad(0.0, 0.0, 6.0, 4.0)).into());
+    // The groups are the server's with a sub key, so they're only shown there.
+    if ctx.may_change() {
+        let add = button(ctx.row(vec![ctx.icon(Icon::Plus, 15.0, p.mu), ctx.text(s.new_group, 13.0, Weight::Normal, p.mu).into()]).spacing(8))
+            .padding([8, 12])
+            .style(theme::ghost(p.mu, p.bg, 10.0))
+            .on_press(Message::OpenModal(ModalKind::Group(None)));
+        items.push(container(add).padding(ctx.pad(0.0, 0.0, 6.0, 4.0)).into());
+    }
     let strip = ctx.row(items).spacing(4).align_y(Alignment::End).height(58);
     let scroller = scrollable(container(strip).padding([0, 22])).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)));
     container(super::smooth::smooth(scroller)).width(Length::Fill).height(58).style(move |_| theme::fill(p.strip, 0.0)).into()
@@ -223,11 +226,16 @@ pub fn view<'a>(ctx: &Ctx<'a>) -> El<'a> {
     let title = column![ctx.kicker(s.home), ctx.bold(group_name(&group, index, s), 34.0).line_height(1.15), ctx.muted(sub.join(" · "), 13.0)]
         .spacing(4)
         .align_x(ctx.start());
-    let edit = ctx.tool(Icon::Pencil, s.edit_group, Some(Message::OpenModal(ModalKind::Group(Some(group.id.clone())))), false);
-    let head = ctx.row(vec![container(title).width(Length::Fill).align_x(ctx.start()).into(), edit]).align_y(Alignment::Start);
+    let mut head = vec![container(title).width(Length::Fill).align_x(ctx.start()).into()];
+    if ctx.may_change() {
+        head.push(ctx.tool(Icon::Pencil, s.edit_group, Some(Message::OpenModal(ModalKind::Group(Some(group.id.clone())))), false));
+    }
+    let head = ctx.row(head).align_y(Alignment::Start);
 
-    let mut cells: Vec<El<'a>> = cards.iter().enumerate().map(|(i, (c, account))| card(ctx, c, account, i, &all)).collect();
-    cells.push(add_card(ctx, &group.id));
+    let mut cells: Vec<El<'a>> = cards.iter().enumerate().map(|(i, (c, account))| card(ctx, c, ctx.app.snap.shown(account), i, &all)).collect();
+    if ctx.may_change() {
+        cells.push(add_card(ctx, &group.id));
+    }
     let width = (ctx.app.main_size.width - 92.0 - 2.0 - 2.0 * 28.0).max(CARD_WIDTH);
     let columns = (((width + GAP) / (CARD_WIDTH + GAP)).floor() as usize).clamp(1, 4);
     let mut rows = column![].spacing(GAP);
@@ -244,7 +252,10 @@ pub fn view<'a>(ctx: &Ctx<'a>) -> El<'a> {
 
     let mut page = column![head].spacing(22).padding([28, 28]);
     if cards.is_empty() {
-        page = page.push(ctx.muted(s.group_empty, 14.0));
+        // A sub key's lines are picked by whoever made it.
+        let w = super::settings::words(ctx.lang);
+        let text = if ctx.may_change() { s.group_empty.to_string() } else { format!("{}. {}", w.no_lines_shown, w.no_lines_shown_hint) };
+        page = page.push(ctx.muted(text, 14.0));
     }
     page = page.push(rows);
     super::smooth::smooth(scrollable(page).style(theme::scroller(ctx.p)).height(Length::Fill))
@@ -258,7 +269,7 @@ fn card<'a>(ctx: &Ctx<'a>, card: &'a Card, account: &'a Account, index: usize, a
     let usage = account.usage.as_ref();
     let main = account.main_bundle();
     let shown: Option<&Bundle> = match &card.bundle {
-        Some(key) => usage.and_then(|u| u.bundles.iter().find(|b| &b.key == key)),
+        Some(key) => usage.and_then(|u| u.bundle(key)),
         None => main,
     };
     let is_main = shown.zip(main).is_some_and(|(b, m)| b.key == m.key);
@@ -293,7 +304,7 @@ fn card<'a>(ctx: &Ctx<'a>, card: &'a Card, account: &'a Account, index: usize, a
             .spacing(8)
             .align_y(Vertical::Bottom);
             let fill = if dim { p.dv } else if low { p.danger } else { p.ac };
-            column![figures, super::bar(m.remaining_pct() / 100.0, 6.0, fill, p.sf, None, ctx.rtl())].spacing(10).into()
+            column![figures, super::bundle_bar(m, 6.0, fill, p.sf, None, ctx.rtl())].spacing(10).into()
         }
         None if gone => column![ctx.semi(kept_name(ctx, card), 14.0), ctx.muted(s.bundle_gone, 13.0)].spacing(2).align_x(ctx.start()).into(),
         None => ctx.muted(if usage.is_some() { "—" } else { s.waiting_first_sync }, 13.0).into(),
@@ -428,7 +439,7 @@ pub fn lines_view<'a>(ctx: &Ctx<'a>, f: &'a LinesPicker) -> El<'a> {
     let mut body = column![ctx.muted(s.group_lines_hint, 13.0)].spacing(16).align_x(ctx.start());
     let mut any = false;
     for carrier in data.carriers() {
-        let rows: Vec<El<'a>> = data.accounts_for(carrier).map(|a| line_rows(ctx, f, this, a)).collect();
+        let rows: Vec<El<'a>> = data.accounts_for(carrier).map(|a| line_rows(ctx, f, this, ctx.app.snap.shown(a))).collect();
         if rows.is_empty() {
             continue;
         }

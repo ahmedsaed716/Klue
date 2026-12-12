@@ -15,7 +15,7 @@ use klue_core::{
 };
 use klue_engine::{
     Engine,
-    remote::{Health, Key, Problem, secret},
+    remote::{Access, Health, Key, Problem, secret},
 };
 
 use super::{Edit, Msg, OK, SettingsForm, command, field, group, input, line, outcome, switch, words, wrap};
@@ -287,7 +287,7 @@ fn not_connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm) -> El<'a> {
         ])
         .spacing(12)
         .align_y(Alignment::Start);
-    let mut form = column![fields].spacing(12).align_x(ctx.start());
+    let mut form = column![fields, ctx.muted(w.given_key, 12.0)].spacing(12).align_x(ctx.start());
     if let Some(error) = &c.error {
         form = form.push(outcome(ctx, false, error.clone()));
     }
@@ -305,6 +305,9 @@ fn not_connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm) -> El<'a> {
 
 /// The server answered: its name, what's copied, and Connect.
 fn confirm<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, health: &Health, busy: bool) -> El<'a> {
+    if let Some(access) = &health.access {
+        return confirm_sub(ctx, f, health, access, busy);
+    }
     let s = ctx.s;
     let w = words(ctx.lang);
     let c = &f.connect;
@@ -337,6 +340,29 @@ fn confirm<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, health: &Health, busy: bool) 
     page.push(buttons).into()
 }
 
+/// A sub key answered: whose lines it shows, and that nothing here goes to the server.
+fn confirm_sub<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, health: &Health, access: &Access, busy: bool) -> El<'a> {
+    let w = words(ctx.lang);
+    let c = &f.connect;
+    let lines = ctx.app.snap.data.accounts.len();
+    let what = vec![
+        container(ctx.body(words::sub_key_found(&access.name, health.lines, ctx.lang), 13.0).line_height(1.45)).padding([10, 0]).into(),
+        container(ctx.body(words::sets_aside(lines, ctx.lang), 13.0).line_height(1.45)).padding([10, 0]).into(),
+    ];
+    let mut page = column![outcome(ctx, true, words::answered(&health.version, ctx.lang)), ctx.semi(health.name.clone(), 15.0), group(ctx, w.this_key, what)].spacing(14).align_x(ctx.start());
+    if let Some(error) = &c.error {
+        page = page.push(outcome(ctx, false, error.clone()));
+    }
+    let buttons = ctx
+        .row(vec![
+            super::super::fill_x(),
+            ctx.outline(w.back, (!busy).then(|| wrap(Msg::ConnectBack))).into(),
+            ctx.primary(if busy { w.connecting } else { w.connect }, (!busy).then(|| wrap(Msg::Connect))).into(),
+        ])
+        .spacing(8);
+    page.push(buttons).into()
+}
+
 // ---------------------------------------------------------------------------------------
 // Connected
 
@@ -353,6 +379,12 @@ fn connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, current: &server::Server) -
         (w.online, OK)
     } else if status.problem.is_none() {
         (w.reaching, p.mu)
+    } else if matches!(status.problem, Some(Error::WrongKey)) {
+        // It answered, and turned the key down.
+        (w.key_refused, p.danger)
+    } else if matches!(status.problem, Some(Error::Offline)) {
+        // Nothing could have answered: it's this computer.
+        (w.no_internet, p.danger)
     } else {
         (w.offline, p.danger)
     };
@@ -369,7 +401,15 @@ fn connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, current: &server::Server) -
     let who = column![ctx.bold(name.clone(), 17.0), ctx.row(sub).spacing(6)].spacing(3).align_x(ctx.start());
     let card = container(
         ctx.row(vec![
-            container(ctx.icon(if status.online || status.problem.is_none() { Icon::Cloud } else { Icon::CloudOff }, 22.0, p.ac_tx))
+            container(ctx.icon(
+                match &status.problem {
+                    Some(Error::Offline) if !status.online => Icon::WifiOff,
+                    Some(_) if !status.online => Icon::CloudOff,
+                    _ => Icon::Cloud,
+                },
+                22.0,
+                p.ac_tx,
+            ))
                 .center(44)
                 .style(move |_| theme::fill(theme::fade(p.ac, 0.14), 12.0))
                 .into(),
@@ -382,6 +422,9 @@ fn connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, current: &server::Server) -
     .style(move |_| theme::outlined(p.bg, p.dv, 12.0));
 
     let mut page = column![card].spacing(20).align_x(ctx.start());
+    if let Some(access) = &link.access {
+        return limited(ctx, f, page, access, &status);
+    }
     if let Stage::Done(done) = &f.connect.stage {
         page = page
             .push(column![outcome(ctx, true, words::connected_to(&done.name, ctx.lang)), ctx.muted(words::connected_text(done.added, done.merged, ctx.lang), 12.5)].spacing(4).align_x(ctx.start()));
@@ -399,7 +442,7 @@ fn connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, current: &server::Server) -
     // What it last said would be stale while it's away.
     if let Some(h) = health.as_ref().filter(|_| status.online) {
         page = page.push(state_of(ctx, h));
-        page = page.push(devices(ctx, h));
+        page = page.push(devices(ctx, f, h));
         if let Some(s) = &h.storage {
             page = page.push(storage(ctx, f, h, s));
         }
@@ -422,6 +465,75 @@ fn connected<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, current: &server::Server) -
     page.into()
 }
 
+/// Settings → Server with a sub key: what it shows, why the server may be away, and
+/// Disconnect. Nothing of the server's own.
+fn limited<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, mut page: iced::widget::Column<'a, Message>, access: &Access, status: &server::Status) -> El<'a> {
+    let p = ctx.p;
+    let w = words(ctx.lang);
+    if let Stage::Done(done) = &f.connect.stage {
+        page = page.push(column![outcome(ctx, true, words::connected_to(&done.name, ctx.lang)), ctx.muted(words::connected_sub(ctx.lang), 12.5)].spacing(4).align_x(ctx.start()));
+    }
+    let lines = ctx.app.snap.data.accounts.iter().filter(|a| !a.archived).count();
+    page = page.push(container(ctx.body(words::limited(&access.name, lines, access.refresh, ctx.lang), 13.0).line_height(1.45)).width(Length::Fill).align_x(ctx.start()));
+    if let Some(h) = status.health.as_ref().filter(|_| status.online)
+        && !h.problems.is_empty()
+    {
+        page = page.push(state_of(ctx, h));
+    }
+    if !status.online && status.problem.is_some() {
+        let problem = status.problem.as_ref();
+        let mut items = vec![];
+        if matches!(problem, Some(Error::WrongKey | Error::WrongServer)) {
+            let ready = Key::parse(&f.remote.new_key).is_some();
+            items.push(outcome(ctx, false, w.sub_wrong_key.into()));
+            items.push(
+                ctx.row(vec![
+                    container(input(ctx, w.sub_key_placeholder, &f.remote.new_key, |t| wrap(Msg::NewKey(t))).secure(true)).width(Length::Fill).into(),
+                    ctx.primary(w.use_key, ready.then(|| wrap(Msg::UseKey))).into(),
+                ])
+                .spacing(8)
+                .into(),
+            );
+        } else {
+            if let Some(problem) = problem {
+                items.push(outcome(ctx, false, server::describe(problem, ctx.lang)));
+            }
+            let help = if matches!(problem, Some(Error::Offline)) { w.offline_here_help } else { w.sub_away };
+            items.push(ctx.muted(help, 12.5).line_height(1.45).into());
+        }
+        items.push(ctx.outline(w.try_again, Some(wrap(Msg::TryNow))).into());
+        page = page.push(column(items).spacing(10).align_x(ctx.start()));
+    }
+    // Disconnect, asked twice: the lines go, and this computer's own come back.
+    let disconnect: El<'a> = match &f.remote.back {
+        None => line(ctx, w.disconnect, Some(w.disconnect_hint), ctx.outline(w.disconnect, Some(wrap(Msg::Back(BackMsg::Open)))).into()),
+        Some(b) => {
+            let mut items: Vec<El<'a>> = vec![ctx.muted(w.disconnect_hint, 12.5).line_height(1.45).into()];
+            if let Some(e) = &b.error {
+                items.push(outcome(ctx, false, server::describe(e, ctx.lang)));
+            }
+            let confirm = button(ctx.text(if b.running { w.disconnecting } else { w.disconnect }, 14.0, Weight::ExtraBold, iced::Color::WHITE))
+                .padding([9, 14])
+                .style(move |_, state| {
+                    let hovered = matches!(state, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: Some(iced::Background::Color(if hovered { theme::mix(p.danger, iced::Color::BLACK, 0.12) } else { p.danger })),
+                        border: theme::border(p.danger, 0.0, 9.0),
+                        ..Default::default()
+                    }
+                })
+                .on_press_maybe((!b.running).then(|| wrap(Msg::Back(BackMsg::Confirm))));
+            items.push(
+                ctx.row(vec![super::super::fill_x(), ctx.outline(ctx.s.cancel, (!b.running).then(|| wrap(Msg::Back(BackMsg::Cancel)))).into(), confirm.into()])
+                    .spacing(8)
+                    .into(),
+            );
+            container(column(items).spacing(10).align_x(ctx.start())).padding([10, 0]).into()
+        }
+    };
+    page.push(group(ctx, w.this_computer, vec![disconnect])).into()
+}
+
 /// The server is newer than this app knows or older: older ones get a notice.
 fn older(version: &str) -> bool {
     let parse = |v: &str| -> Vec<u64> { v.split(['.', '-']).take(3).filter_map(|n| n.parse().ok()).collect() };
@@ -435,7 +547,9 @@ fn away<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, problem: Option<&Error>) -> El<'
     if let Some(problem) = problem {
         items.push(outcome(ctx, false, server::describe(problem, ctx.lang)));
     }
-    if matches!(problem, Some(Error::WrongKey | Error::WrongServer)) {
+    if matches!(problem, Some(Error::Offline)) {
+        items.push(ctx.muted(w.offline_here_help, 12.5).line_height(1.45).into());
+    } else if matches!(problem, Some(Error::WrongKey | Error::WrongServer)) {
         let ready = Key::parse(&f.remote.new_key).is_some();
         items.push(column![ctx.semi(w.key_again, 13.5), ctx.muted(w.key_again_hint, 12.0)].spacing(2).align_x(ctx.start()).into());
         items.push(
@@ -460,8 +574,11 @@ fn away<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, problem: Option<&Error>) -> El<'
 fn state_of<'a>(ctx: &Ctx<'a>, h: &Health) -> El<'a> {
     let w = words(ctx.lang);
     let mut rows: Vec<El<'a>> = Vec::new();
-    if h.problems.is_empty() {
+    if h.problems.is_empty() && !h.offline {
         rows.push(container(outcome(ctx, true, w.all_working.into())).padding([10, 0]).into());
+    }
+    if h.offline {
+        rows.push(container(outcome(ctx, false, w.server_no_internet.into())).padding([10, 0]).into());
     }
     for problem in &h.problems {
         let text = match problem {
@@ -490,7 +607,7 @@ fn state_of<'a>(ctx: &Ctx<'a>, h: &Health) -> El<'a> {
     group(ctx, w.health, rows)
 }
 
-fn devices<'a>(ctx: &Ctx<'a>, h: &Health) -> El<'a> {
+fn devices<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm, h: &Health) -> El<'a> {
     let p = ctx.p;
     let w = words(ctx.lang);
     let me = server::current().map(|s| s.device_id()).unwrap_or_default();
@@ -503,10 +620,13 @@ fn devices<'a>(ctx: &Ctx<'a>, h: &Health) -> El<'a> {
             title.push(container(ctx.text(w.this_computer, 11.0, Weight::Semibold, p.ac_tx)).padding([2, 8]).style(move |_| theme::fill(theme::fade(p.ac, 0.14), 9.0)).into());
         }
         let when = if d.connected { w.online.to_string() } else { words::seen(&words::ago(Utc::now() - d.last_seen, ctx.lang), ctx.lang) };
-        let detail = match &d.version {
+        let mut detail = match &d.version {
             Some(v) => format!("Klue {v} · {when}"),
             None => when,
         };
+        if let Some(name) = d.key.as_deref().and_then(|k| f.remote.keys.name_of(k)) {
+            detail = format!("{detail} · {}", words::with_sub_key(name, ctx.lang));
+        }
         rows.push(
             container(
                 ctx.row(vec![

@@ -17,7 +17,7 @@ use axum::{
 use chrono::{Local, NaiveDate, NaiveTime, Utc};
 use klue_core::{
     alerts::AlertEvent,
-    store::{Account, Lang},
+    store::{Account, AppData, Lang},
 };
 use klue_engine::remote::{EmailDestination, Failure, ReportPeriod, Sent, ServerSettings, secret};
 use klue_report::{Look, Period};
@@ -121,7 +121,7 @@ pub async fn daily_report_if_due(state: &Arc<State>) {
 
 /// The daily report, now. Destinations that share their lines share one PDF.
 async fn send_daily(state: &Arc<State>, settings: &ServerSettings) {
-    let accounts = state.engine.snapshot().data.accounts;
+    let accounts = shown_data(state).accounts;
     let look = look(state, None);
     let file = text::report_file(&look);
     let mut made: HashMap<Vec<String>, Option<Vec<u8>>> = HashMap::new();
@@ -189,7 +189,21 @@ pub fn look(state: &State, lang: Option<Lang>) -> Look {
 
 /// Every line that isn't archived: what a report saved from the app covers.
 pub fn all_lines(state: &State) -> Vec<Account> {
-    state.engine.snapshot().data.accounts.into_iter().filter(|a| !a.archived).collect()
+    shown_data(state).accounts.into_iter().filter(|a| !a.archived).collect()
+}
+
+/// The server's data with each line as it's shown: its related bundles consolidated, when
+/// that's the setting.
+pub fn shown_data(state: &State) -> AppData {
+    let snap = state.engine.snapshot();
+    let mut as_shown = snap.as_shown;
+    let mut data = snap.data;
+    for a in &mut data.accounts {
+        if let Some(shown) = as_shown.remove(&a.id) {
+            *a = shown;
+        }
+    }
+    data
 }
 
 /// The PDF report of these lines, made off the async threads since drawing it takes a moment.

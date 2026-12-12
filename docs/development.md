@@ -47,6 +47,16 @@ The app keeps its link to a server in `server.json` next to its data, the change
 
 Started with `--debug`, the app asks a connected server for its log every two seconds (`GET /v1/logs?after=<line>`) and puts the lines in its console by time, each with a cloud. The server hides its key and every vault secret before a line is printed or kept (`crates/klue-server/src/logs.rs`), and the app hides the key again on its side.
 
+## klue-cli
+
+```sh
+cargo run -p klue-cli -- --demo            # made-up lines, nothing saved
+cargo run -p klue-cli -- status            # where it finds the lines, and how that's going
+cargo test -p klue-cli -p klue-engine
+```
+
+It looks for the lines in the order [cli.md](cli.md) gives. While the app is open, it asks the app over the app's single-instance socket (`crates/klue-engine/src/control.rs`): the app writes a new token to `control-token` (0600) in its data folder at every start, and the two prove to each other that they have it before a request is read. The server's client is the `klue-client` crate, shared with the app. The Docker image builds klue-server and klue-cli together with `--no-default-features`, which keeps the WE captcha model out of the server.
+
 ## Releasing
 
 1. Bump `version` in the root `Cargo.toml`.

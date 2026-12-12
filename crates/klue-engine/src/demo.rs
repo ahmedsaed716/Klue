@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use klue_core::{
-    Bundle, BundleKind, BundleState, Carrier, FetchError, LineType, Unit, Usage,
+    Bundle, BundleKind, BundleState, Carrier, Consumption, FetchError, LineType, Unit, Usage,
     model::{LineInfo, Payment, PaymentKind, Speed},
     store::{Account, AppData, BundleAlert, Card, Group, LeadUnit, RenewalReminder, ThresholdMode},
 };
@@ -76,6 +76,7 @@ fn build(l: Line) -> Account {
             expires_at: Some(renew),
             state: if l.borrowed.is_some() && *kind == BundleKind::Flex { BundleState::Borrowed } else { BundleState::Active },
             settle_by: l.borrowed.filter(|_| *kind == BundleKind::Flex).map(|((m, d), _)| at(m, d)),
+            parts: Vec::new(),
         })
         .collect();
     for (bundle, B(.., alert)) in bundles.iter().zip(&l.bundles) {
@@ -89,10 +90,17 @@ fn build(l: Line) -> Account {
     let fetched_at = Utc::now() - chrono::Duration::minutes(2);
     let seed = l.number.bytes().map(u64::from).sum();
     match l.kept {
-        Kept::Cycle => history(&mut a, &bundles, sub, sub, fetched_at, true, seed),
+        Kept::Cycle => {
+            past(&mut a, &bundles, sub, seed);
+            history(&mut a, &bundles, sub, sub, fetched_at, true, seed);
+        }
         Kept::Hours(h) => history(&mut a, &bundles, sub, fetched_at - chrono::Duration::hours(h), fetched_at, false, seed),
         Kept::Nothing => {}
     }
+    // What Vodafone's consumption page would say.
+    let calls = (40 + seed % 160) as f64;
+    let consumption = (l.carrier == Carrier::Vodafone)
+        .then(|| Consumption { calls: Some(calls), calls_onnet: Some((calls * 0.6).round()), calls_egp: Some(((calls * 7.0).round()) / 100.0), sms: Some((seed % 9) as f64) });
     a.apply_usage(Usage {
         owner_name: Some(l.owner.into()),
         package_name: Some(l.pkg.into()),
@@ -127,6 +135,7 @@ fn build(l: Line) -> Account {
                 })
                 .collect(),
         ),
+        consumption,
     }, &Default::default());
     a.last_attempt = Some(fetched_at);
     a
@@ -198,12 +207,70 @@ fn history(a: &mut Account, bundles: &[Bundle], cycle: DateTime<Utc>, from: Date
     a.history.record_all(refreshes.iter().map(|(t, b)| (*t, b.as_slice())));
 }
 
+/// A year of made-up statistics before the cycle under way: each month's package used
+/// most of the way, and what was added to it some of the way, more on some days than others
+/// and mostly in the evening.
+fn past(a: &mut Account, bundles: &[Bundle], sub: DateTime<Utc>, seed: u64) {
+    use chrono::{Duration as D, Months};
+    let mut state = seed.wrapping_mul(2_862_933_555_777_941_757).wrapping_add(3_037_000_493) | 1;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % 10_000) as f64 / 10_000.0
+    };
+    for b in bundles.iter().filter(|b| matches!(b.kind, BundleKind::Data | BundleKind::Flex | BundleKind::Minutes | BundleKind::Addon) && b.total > 0.0) {
+        let mut ledger = klue_core::stats::Ledger { seen: sub.timestamp(), ..Default::default() };
+        for k in (1..=13).rev() {
+            let (Some(start), Some(end)) = (sub.checked_sub_months(Months::new(k)), sub.checked_sub_months(Months::new(k - 1))) else { continue };
+            ledger.renewals.push((start.timestamp(), b.total));
+            let share = match b.kind {
+                BundleKind::Minutes => 0.2 + random() * 0.4,
+                BundleKind::Addon => 0.1 + random() * 0.6,
+                _ => 0.62 + random() * 0.36,
+            };
+            let hours = (end - start).num_hours().max(1);
+            let moods: Vec<f64> = (0..hours / 24 + 2).map(|_| 0.3 + random() * 1.4).collect();
+            let weight = |i: i64| {
+                let by_hour = match (start + D::hours(i)).with_timezone(&Local).hour() {
+                    1..=7 => 0.08,
+                    8..=11 => 0.5,
+                    12..=16 => 0.8,
+                    17..=22 => 1.5,
+                    _ => 1.0,
+                };
+                by_hour * moods[(i / 24) as usize]
+            };
+            // From the first whole hour, so nothing comes before the renewal.
+            let sum: f64 = (1..hours).map(weight).sum();
+            for i in 1..hours {
+                let t = (start + D::hours(i)).with_timezone(&Local);
+                let used = (b.total * share * weight(i) / sum * 1000.0).round() / 1000.0;
+                let day = ledger.days.entry(t.date_naive()).or_default();
+                day.used += used;
+                if let Some(h) = &mut day.hours {
+                    h[t.hour() as usize] += used;
+                }
+            }
+        }
+        ledger.renewals.push((sub.timestamp(), b.total));
+        for day in ledger.days.values_mut() {
+            day.used = (day.used * 1000.0).round() / 1000.0;
+        }
+        a.stats.bundles.insert(b.key.clone(), ledger);
+    }
+}
+
 /// Arabic names like the carriers give them: the package quota has the package's name,
 /// Vodafone's unnamed data is "موبايل انترنت", named bundles have none.
 fn bundle_ar(index: usize, kind: BundleKind, name: &str, pkg_ar: Option<&str>) -> Option<String> {
     match (index, kind) {
         (0, BundleKind::Data | BundleKind::Flex) => pkg_ar.map(String::from),
         _ if name == "Mobile data" => Some("موبايل انترنت".into()),
+        _ if name == "Plus Rollover" => Some("الميجابايتس المرحلة من باقة Plus".into()),
+        _ if name == "Extra Quota On Internet Bundle Upgrade" => Some("ميجابايتس هدية مع التحويل لباقة النت الأعلى".into()),
+        _ if name == "Megabytes to minutes" => Some("تحويل الميجابايتس لدقائق".into()),
+        _ if name == "Extra 25 GB" => Some("25 جيجا إضافية".into()),
         _ => None,
     }
 }
@@ -237,8 +304,12 @@ pub fn data() -> AppData {
             pkg: "New Plus Bundle 98 LE", pkg_ar: None, sub: (11, 8), renew: (12, 8), remind: (2, LeadUnit::Days),
             bundles: vec![
                 B(K::Data, "New Plus Bundle 98 LE - 4750Mega", 4750.0, 1310.0, U::Mb, Some(500.0)),
-                B(K::Addon, "MI Minutes Conversion Optin", 500.0, 240.0, U::Mb, None),
+                // What Vodafone's report adds into the bundle, apart: last cycle's rollover and
+                // a gift that came with an upgrade.
+                B(K::Addon, "Plus Rollover", 3000.0, 820.0, U::Mb, None),
+                B(K::Addon, "Extra Quota On Internet Bundle Upgrade", 4750.0, 4750.0, U::Mb, None),
                 B(K::Minutes, "All-network minutes", 1500.0, 1020.0, U::Minutes, Some(150.0)),
+                B(K::Other, "Megabytes to minutes", 600.0, 584.0, U::Mb, None),
             ],
             balance: 23.75, price: 98.0, borrowed: None, plan: "Worry Free 14 PT", plan_ar: Some("ريح بالك ١٤ قرش"), since: (2021, 6, 1),
             payments: vec![(11, 9, 120.0, "Card •••• 4242", None), (10, 24, 135.0, "Card •••• 4242", None), (10, 3, 120.0, "Card •••• 1881", None), (9, 12, 100.0, "Topup via fawry", None)],
@@ -314,6 +385,7 @@ pub async fn verify(carrier: Carrier, line: LineType, number: &str, password: &s
             expires_at: Some(renew),
             state: BundleState::Active,
             settle_by: None,
+            parts: Vec::new(),
         }],
         subscribed_at: Some(sub),
         renews_at: Some(renew),
@@ -329,6 +401,7 @@ pub async fn verify(carrier: Carrier, line: LineType, number: &str, password: &s
             valid_until: None,
         },
         payments: Some(Vec::new()),
+        consumption: None,
     })
 }
 
@@ -363,6 +436,7 @@ fn we_landline(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usag
         expires_at: Some(renew),
         state: BundleState::Active,
         settle_by: None,
+        parts: Vec::new(),
     };
     Usage {
         owner_name: Some("Youssef Adel Mansour".into()),
@@ -386,6 +460,7 @@ fn we_landline(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usag
             valid_until: None,
         },
         payments: Some(Vec::new()),
+        consumption: None,
     }
 }
 
@@ -403,6 +478,7 @@ fn we_mobile(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usage 
         expires_at: Some(renew),
         state: BundleState::Active,
         settle_by: None,
+        parts: Vec::new(),
     };
     Usage {
         owner_name: Some("Youssef Adel Mansour".into()),
@@ -426,6 +502,7 @@ fn we_mobile(number: String, sub: DateTime<Utc>, renew: DateTime<Utc>) -> Usage 
             valid_until: None,
         },
         payments: Some(Vec::new()),
+        consumption: None,
     }
 }
 
@@ -444,6 +521,7 @@ fn orange_units_line(number: String, renew: DateTime<Utc>) -> Usage {
         expires_at: Some(renew),
         state,
         settle_by: None,
+        parts: Vec::new(),
     };
     Usage {
         owner_name: Some("Youssef Adel Mansour".into()),
@@ -470,6 +548,7 @@ fn orange_units_line(number: String, renew: DateTime<Utc>) -> Usage {
             valid_until: Some(renew + chrono::Duration::days(100)),
         },
         payments: None,
+        consumption: None,
     }
 }
 
@@ -482,4 +561,25 @@ pub async fn refresh(account: &Account) -> Result<Usage, FetchError> {
     let mut usage = account.usage.clone().ok_or(FetchError::Unsupported)?;
     usage.fetched_at = Utc::now();
     Ok(usage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_lines_have_a_year_of_statistics_that_runs_into_this_cycle() {
+        let data = data();
+        let phone = data.accounts.iter().find(|a| a.nickname.as_deref() == Some("My phone")).unwrap();
+        let main = &phone.usage.as_ref().unwrap().bundles[0];
+        let ledger = phone.stats.ledger(&main.key).unwrap();
+        let now = Utc::now();
+        let cycles = ledger.cycles(phone.usage.as_ref().unwrap().cycle_start(), now);
+        assert!(cycles.len() >= 13, "{}", cycles.len());
+        // Past cycles used most of the package; this one what the line shows.
+        assert!(cycles[..cycles.len() - 1].iter().skip(1).all(|c| c.used > main.total * 0.6 && c.used < main.total), "{cycles:?}");
+        let this = cycles.last().unwrap();
+        assert!((this.used - main.used()).abs() < main.total * 0.02, "{} vs {}", this.used, main.used());
+        assert!(ledger.months(now).len() >= 13);
+    }
 }

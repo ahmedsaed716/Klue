@@ -10,9 +10,11 @@ mod http;
 pub use http::{ProxyConfig, set_proxy, try_proxy, web_client};
 mod json;
 pub mod model;
+pub mod net;
+pub mod stats;
 pub mod store;
 pub mod transfer;
 pub mod update;
 
 pub use error::FetchError;
-pub use model::{Bundle, BundleKind, BundleState, Carrier, LineType, Unit, Usage};
+pub use model::{Bundle, BundleKind, BundleState, Carrier, Consumption, LineType, Unit, Usage};

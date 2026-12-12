@@ -36,7 +36,7 @@ const CAPTION_COLUMNS: f32 = 168.0;
 const COLUMNS: (f32, f32) = (194.0, 262.0);
 const AXIS: f32 = 270.0;
 
-const LABEL: f32 = 11.0;
+pub(super) const LABEL: f32 = 11.0;
 const DOT: f32 = 4.0;
 /// Max column width.
 const COLUMN_MAX: f32 = 24.0;
@@ -105,9 +105,9 @@ struct Node {
 
 /// Display unit and factor (a GB bundle's small amounts in MB).
 #[derive(Clone, Copy)]
-struct Scale {
-    factor: f64,
-    unit: Unit,
+pub(super) struct Scale {
+    pub(super) factor: f64,
+    pub(super) unit: Unit,
     /// Ticks in the display unit, lowest first.
     ticks: [f64; 8],
     count: usize,
@@ -116,7 +116,7 @@ struct Scale {
 }
 
 impl Scale {
-    fn new(lo: f64, hi: f64, unit: Unit, steps: usize) -> Self {
+    pub(super) fn new(lo: f64, hi: f64, unit: Unit, steps: usize) -> Self {
         let (factor, unit) = if unit == Unit::Gb && hi * 1024.0 < 999.5 { (1024.0, Unit::Mb) } else { (1.0, unit) };
         let (lo, hi) = (lo * factor, hi * factor);
         // A flat line still gets a range around it.
@@ -140,25 +140,25 @@ impl Scale {
         Self { factor, unit, ticks, count: count.max(2), fractions: step.fract() > 1e-9 }
     }
 
-    fn ticks(&self) -> &[f64] {
+    pub(super) fn ticks(&self) -> &[f64] {
         &self.ticks[..self.count]
     }
 
-    fn lo(&self) -> f64 {
+    pub(super) fn lo(&self) -> f64 {
         self.ticks[0]
     }
 
-    fn hi(&self) -> f64 {
+    pub(super) fn hi(&self) -> f64 {
         self.ticks[self.count - 1].max(self.ticks[0] + 1e-9)
     }
 
     /// Y position of `v` (in the bundle's unit).
-    fn y(&self, v: f64, (top, bottom): (f32, f32)) -> f32 {
+    pub(super) fn y(&self, v: f64, (top, bottom): (f32, f32)) -> f32 {
         let f = ((v * self.factor - self.lo()) / (self.hi() - self.lo())) as f32;
         bottom - f * (bottom - top)
     }
 
-    fn label(&self, v: f64) -> String {
+    pub(super) fn label(&self, v: f64) -> String {
         if self.fractions { format::amount(v, self.unit) } else { format::amount_short(v, self.unit) }
     }
 }
@@ -450,25 +450,30 @@ impl Chart {
         }
     }
 
-    /// Tooltip above `anchor` if there's room, else below.
     fn tooltip(&self, frame: &mut Frame, anchor: Point, lines: &[(String, f32, Weight, bool)]) {
-        let (pad_x, pad_y, gap) = (10.0, 8.0, 2.0);
-        let fonts: Vec<Font> = lines.iter().map(|(_, _, w, _)| assets::font(self.lang, *w)).collect();
-        let sizes: Vec<Size> = lines.iter().zip(&fonts).map(|((t, s, ..), f)| measure(t, *s, *f)).collect();
-        let w = sizes.iter().map(|s| s.width).fold(0.0, f32::max) + pad_x * 2.0;
-        let h = sizes.iter().map(|s| s.height).sum::<f32>() + gap * (lines.len().saturating_sub(1)) as f32 + pad_y * 2.0;
-        let bounds = frame.size();
-        let above = anchor.y - 14.0 - h;
-        let y = if above >= 2.0 { above } else { (anchor.y + 14.0).min(bounds.height - h - 2.0) };
-        let x = (anchor.x - w / 2.0).clamp(2.0, (bounds.width - w - 2.0).max(2.0));
-        frame.fill(&Path::rounded_rectangle(Point::new(x, y), Size::new(w, h), Radius::from(7.0)), self.p.tx);
-        let mut ty = y + pad_y;
-        for (((content, size, _, strong), font), measured) in lines.iter().zip(fonts).zip(&sizes) {
-            let tx = if self.lang == Lang::Ar { x + w - pad_x - measured.width } else { x + pad_x };
-            let color = if *strong { self.p.bg } else { theme::fade(self.p.bg, 0.72) };
-            text(frame, content.clone(), Point::new(tx, ty), *size, font, color);
-            ty += measured.height + gap;
-        }
+        tooltip(frame, anchor, lines, self.p, self.lang);
+    }
+}
+
+/// Tooltip above `anchor` if there's room, else below. Lines are (text, size, weight,
+/// strong).
+pub(super) fn tooltip(frame: &mut Frame, anchor: Point, lines: &[(String, f32, Weight, bool)], p: Palette, lang: Lang) {
+    let (pad_x, pad_y, gap) = (10.0, 8.0, 2.0);
+    let fonts: Vec<Font> = lines.iter().map(|(_, _, w, _)| assets::font(lang, *w)).collect();
+    let sizes: Vec<Size> = lines.iter().zip(&fonts).map(|((t, s, ..), f)| measure(t, *s, *f)).collect();
+    let w = sizes.iter().map(|s| s.width).fold(0.0, f32::max) + pad_x * 2.0;
+    let h = sizes.iter().map(|s| s.height).sum::<f32>() + gap * (lines.len().saturating_sub(1)) as f32 + pad_y * 2.0;
+    let bounds = frame.size();
+    let above = anchor.y - 14.0 - h;
+    let y = if above >= 2.0 { above } else { (anchor.y + 14.0).min(bounds.height - h - 2.0) };
+    let x = (anchor.x - w / 2.0).clamp(2.0, (bounds.width - w - 2.0).max(2.0));
+    frame.fill(&Path::rounded_rectangle(Point::new(x, y), Size::new(w, h), Radius::from(7.0)), p.tx);
+    let mut ty = y + pad_y;
+    for (((content, size, _, strong), font), measured) in lines.iter().zip(fonts).zip(&sizes) {
+        let tx = if lang == Lang::Ar { x + w - pad_x - measured.width } else { x + pad_x };
+        let color = if *strong { p.bg } else { theme::fade(p.bg, 0.72) };
+        text(frame, content.clone(), Point::new(tx, ty), *size, font, color);
+        ty += measured.height + gap;
     }
 }
 
@@ -480,7 +485,7 @@ fn dot(frame: &mut Frame, at: Point, radius: f32, color: Color, ring: Color) {
 
 /// The accent, or a darker step of it if it's under 3:1 against the background (the
 /// light theme's yellow).
-fn mark_color(p: Palette) -> Color {
+pub(super) fn mark_color(p: Palette) -> Color {
     (0..=10).map(|i| theme::mix(p.ac, p.ac_tx, i as f32 / 10.0)).find(|c| contrast(*c, p.bg) >= 3.0).unwrap_or(p.ac_tx)
 }
 
@@ -494,7 +499,7 @@ fn contrast(a: Color, b: Color) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-fn text(frame: &mut Frame, content: String, position: Point, size: f32, font: Font, color: Color) {
+pub(super) fn text(frame: &mut Frame, content: String, position: Point, size: f32, font: Font, color: Color) {
     // A finite width: RTL text is laid out from the right of its box, and an infinite box
     // crashes tiny-skia.
     let width = measure(&content, size, font).width.ceil() + 1.0;
@@ -513,7 +518,7 @@ fn text(frame: &mut Frame, content: String, position: Point, size: f32, font: Fo
 }
 
 /// Size of `content` on one line.
-fn measure(content: &str, size: f32, font: Font) -> Size {
+pub(super) fn measure(content: &str, size: f32, font: Font) -> Size {
     Paragraph::with_text(iced::advanced::Text {
         content,
         bounds: Size::INFINITE,

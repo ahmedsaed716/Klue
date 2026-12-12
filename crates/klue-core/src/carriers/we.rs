@@ -823,6 +823,7 @@ pub(crate) fn parse_free_units(v: &Value) -> Vec<Bundle> {
             expires_at,
             state: BundleState::Active,
             settle_by: None,
+            parts: Vec::new(),
         });
     }
     order_bundles(&mut out);
@@ -907,6 +908,7 @@ pub(crate) fn line_usage(line: LineType, units: &Value, main: Option<&MainOfferi
         fetched_at: Utc::now(),
         info: LineInfo::default(),
         payments: None,
+        consumption: None,
     }
 }
 
@@ -939,6 +941,7 @@ pub(crate) fn build_usage(
         fetched_at: Utc::now(),
         info: LineInfo::default(),
         payments: None,
+        consumption: None,
     })
 }
 

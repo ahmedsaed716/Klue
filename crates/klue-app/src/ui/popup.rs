@@ -21,14 +21,18 @@ pub fn view(app: &App) -> El<'_> {
     let data = &app.snap.data;
     let refreshing = app.snap.refreshing_all;
 
-    let head = ctx
-        .row(vec![
-            super::logo(16.0),
-            ctx.bold("Klue", 15.0).into(),
-            container(ctx.muted(i18n::synced(data.last_sync(), ctx.now, ctx.lang), 12.0)).width(Length::Fill).align_x(ctx.start()).into(),
-            ctx.tool(Icon::Refresh, s.refresh_all, (!refreshing).then_some(Message::RefreshAll), refreshing),
-        ])
-        .spacing(10);
+    // Without internet here, what's shown is from before.
+    let synced = if app.snap.offline {
+        let when = data.last_sync().map(|t| i18n::clock(t, ctx.clock, ctx.lang));
+        super::settings::words::no_internet_showing(when.as_deref(), ctx.lang)
+    } else {
+        i18n::synced(data.last_sync(), ctx.now, ctx.lang)
+    };
+    let mut head = vec![super::logo(16.0), ctx.bold("Klue", 15.0).into(), container(ctx.muted(synced, 12.0)).width(Length::Fill).align_x(ctx.start()).into()];
+    if ctx.may_refresh() {
+        head.push(ctx.tool(Icon::Refresh, s.refresh_all, (!refreshing).then_some(Message::RefreshAll), refreshing));
+    }
+    let head = ctx.row(head).spacing(10);
 
     // Carriers and their numbers in the order the user put them, like the main window.
     let rows: Vec<El<'_>> = data
@@ -36,6 +40,7 @@ pub fn view(app: &App) -> El<'_> {
         .into_iter()
         .flat_map(|carrier| data.accounts_for(carrier))
         .map(|account| {
+            let account = ctx.app.snap.shown(account);
             let t = crate::assets::tile(account.carrier);
             let main = account.main_bundle();
             let low = account.main_alert_triggered();
@@ -69,7 +74,7 @@ pub fn view(app: &App) -> El<'_> {
                         Weight::ExtraBold,
                         if frozen { p.mu } else if low { p.danger } else { p.tx },
                     ),
-                    super::bar(m.remaining_pct() / 100.0, 4.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()),
+                    super::bundle_bar(m, 4.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()),
                 ]
                 .spacing(5)
                 .align_x(ctx.end())

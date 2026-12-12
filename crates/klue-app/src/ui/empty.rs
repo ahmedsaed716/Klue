@@ -15,6 +15,9 @@ use crate::{
 };
 
 pub fn view<'a>(ctx: &Ctx<'a>) -> El<'a> {
+    if !ctx.may_change() {
+        return sub_key(ctx);
+    }
     let p = ctx.p;
     let s = ctx.s;
     let (title, cta) = match ctx.lang {
@@ -48,6 +51,21 @@ pub fn view<'a>(ctx: &Ctx<'a>) -> El<'a> {
             ctx.link(super::settings::words(ctx.lang).connect_server, Message::OpenModal(ModalKind::SettingsAt(super::settings::Section::Server))).into(),
         ])
         .spacing(14),
+    ]
+    .spacing(18)
+    .max_width(560)
+    .align_x(ctx.start());
+    container(inner).padding([48, 56]).width(Length::Fill).height(Length::Fill).align_y(Alignment::Center).align_x(ctx.start()).into()
+}
+
+/// A sub key that shows no lines: only whoever made it can pick some.
+fn sub_key<'a>(ctx: &Ctx<'a>) -> El<'a> {
+    let w = super::settings::words(ctx.lang);
+    let inner = column![
+        ctx.kicker(ctx.s.empty_kicker),
+        ctx.bold(w.no_lines_shown, 40.0).line_height(1.1),
+        ctx.muted(w.no_lines_shown_hint, 15.0).line_height(1.6),
+        ctx.link(w.server, Message::OpenModal(ModalKind::SettingsAt(super::settings::Section::Server))),
     ]
     .spacing(18)
     .max_width(560)

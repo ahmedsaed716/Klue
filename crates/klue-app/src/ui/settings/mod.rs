@@ -1,9 +1,11 @@
 //! Settings, in sections down the side: this computer's (General, Alerts, Data), the
 //! connection to Klue Server (Server) and, once one is connected, what the server sends
-//! (Telegram, Email, Webhooks, Reports). See docs/server.md.
+//! (Telegram, Email, Webhooks, Reports) and who else sees its lines (Sub keys). A computer
+//! with a sub key has General and Server alone. See docs/server.md.
 
 mod channels;
 mod connection;
+mod keys;
 pub mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,11 +51,12 @@ pub enum Section {
     Email,
     Webhooks,
     Reports,
+    Keys,
 }
 
 impl Section {
     const MINE: [Section; 4] = [Section::General, Section::Alerts, Section::Data, Section::Server];
-    const SERVERS: [Section; 4] = [Section::Telegram, Section::Email, Section::Webhooks, Section::Reports];
+    const SERVERS: [Section; 5] = [Section::Telegram, Section::Email, Section::Webhooks, Section::Reports, Section::Keys];
 
     fn icon(self) -> Icon {
         match self {
@@ -65,6 +68,7 @@ impl Section {
             Section::Email => Icon::Mail,
             Section::Webhooks => Icon::Webhook,
             Section::Reports => Icon::FileText,
+            Section::Keys => Icon::Key,
         }
     }
 
@@ -78,6 +82,7 @@ impl Section {
             Section::Email => w.email,
             Section::Webhooks => w.webhooks,
             Section::Reports => w.reports,
+            Section::Keys => w.sub_keys,
         }
     }
 
@@ -85,6 +90,17 @@ impl Section {
     fn on_server(self) -> bool {
         Section::SERVERS.contains(&self)
     }
+
+    /// Whether a computer with a sub key has it: it changes nothing anywhere, so it keeps how
+    /// Klue looks here and the connection alone.
+    fn for_sub_key(self) -> bool {
+        matches!(self, Section::General | Section::Server)
+    }
+}
+
+/// Whether this computer follows a server with a sub key.
+fn limited() -> bool {
+    server::current().is_some_and(|s| s.access().is_some())
 }
 
 pub struct SettingsForm {
@@ -146,6 +162,7 @@ pub struct Remote {
     cleaning: bool,
     /// What Clean up freed, or why it couldn't.
     cleaned: Option<Result<u64, Error>>,
+    keys: keys::Keys,
 }
 
 impl Remote {
@@ -175,7 +192,13 @@ impl SettingsForm {
         if let Some(settings) = server::current().and_then(|s| s.status().settings) {
             remote.take(settings);
         }
-        let section = if section.on_server() && server::current().is_none() { Section::Server } else { section };
+        let section = if section.on_server() && server::current().is_none() {
+            Section::Server
+        } else if limited() && !section.for_sub_key() {
+            Section::General
+        } else {
+            section
+        };
         Self {
             section,
             percent: format::amount_short(alerts.percent_or_default(), Unit::Gb),
@@ -249,6 +272,7 @@ pub enum Msg {
     RefreshEvery(RefreshEvery),
     Clock(Clock),
     Vat(bool),
+    Consolidate(bool),
     /// Alerts for all numbers: saved as they change, applied to every number on AllApply.
     AllMain,
     AllOthers,
@@ -301,6 +325,7 @@ pub enum Msg {
     ReportSaved(Option<Result<String, String>>),
     Back(connection::BackMsg),
     SwitchedBack(Result<(), Error>),
+    Keys(keys::KeyMsg),
 }
 
 /// A chat link is out: the settings are read again every few seconds, so the chat shows
@@ -340,11 +365,14 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             return update(app, Msg::Load);
         }
         Msg::Load => {
-            if server::current().is_none() || f.remote.loading || f.remote.dirty() {
-                return Task::none();
+            // The sub keys too: the devices using them are named after them.
+            let keys = keys::update(&mut f.remote.keys, keys::KeyMsg::Load, lang);
+            // A sub key can't see the server's settings.
+            if server::current().is_none() || limited() || f.remote.loading || f.remote.dirty() {
+                return keys;
             }
             f.remote.loading = true;
-            return call(|c| async move { c.settings().await }, Msg::Loaded);
+            return Task::batch([keys, call(|c| async move { c.settings().await }, Msg::Loaded)]);
         }
         Msg::Loaded(result) => {
             f.remote.loading = false;
@@ -379,6 +407,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::RefreshEvery(r) => shared.apply(Op::SetRefreshAll { every: r }),
         Msg::Clock(c) => shared.update(|d| d.settings.clock = c),
         Msg::Vat(included) => shared.apply(Op::SetVat { included }),
+        Msg::Consolidate(on) => shared.apply(Op::SetConsolidate { on }),
         msg @ (Msg::AllMain
         | Msg::AllOthers
         | Msg::AllPercent(_)
@@ -584,6 +613,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             f.remote.making_report = false;
             f.remote.report = result;
         }
+        Msg::Keys(m) => return keys::update(&mut f.remote.keys, m, lang),
     }
     Task::none()
 }
@@ -648,8 +678,9 @@ pub fn view<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm) -> El<'a> {
             .on_press(wrap(Msg::Section(section)))
             .into()
     };
-    let mut nav: Vec<El<'a>> = Section::MINE.into_iter().map(item).collect();
-    if connected {
+    let limited = !ctx.may_change();
+    let mut nav: Vec<El<'a>> = Section::MINE.into_iter().filter(|s| !limited || s.for_sub_key()).map(item).collect();
+    if connected && !limited {
         nav.push(gap(10.0));
         nav.push(container(ctx.caps(w.on_server)).padding(ctx.pad(0.0, 0.0, 4.0, 12.0)).width(Length::Fill).align_x(ctx.start()).into());
         nav.extend(Section::SERVERS.into_iter().map(item));
@@ -665,6 +696,7 @@ pub fn view<'a>(ctx: &Ctx<'a>, f: &'a SettingsForm) -> El<'a> {
         Section::Email => channels::email(ctx, f),
         Section::Webhooks => channels::webhooks(ctx, f),
         Section::Reports => channels::reports(ctx, f),
+        Section::Keys => keys::view(ctx, f),
     };
     // Keyed by section, so each one opens at its top with a scroll of its own.
     let body = super::smooth::smooth(scrollable(container(page).padding([20, 24]).width(Length::Fill)).id(BODY).style(theme::scroller(p)).height(Length::Fill));
@@ -838,7 +870,12 @@ fn general<'a>(ctx: &Ctx<'a>, connected: bool) -> El<'a> {
         36.0,
         13.0,
     );
-    column![
+    let related = ctx.segmented(
+        [(true, w.together), (false, w.apart)].into_iter().map(|(on, label)| (label.to_string(), settings.consolidate == on, Some(wrap(Msg::Consolidate(on))))).collect(),
+        36.0,
+        13.0,
+    );
+    let mut page = column![
         column![super::modals::label(ctx, s.theme), gap(8.0), ctx.row(cards).spacing(8), gap(8.0), ctx.muted(s.match_hint, 12.0)].align_x(ctx.start()),
         ctx.row(vec![
             column![super::modals::label(ctx, s.language), gap(6.0), langs].width(Length::FillPortion(1)).into(),
@@ -846,19 +883,23 @@ fn general<'a>(ctx: &Ctx<'a>, connected: bool) -> El<'a> {
         ])
         .spacing(12)
         .align_y(Alignment::Start),
-        column![super::modals::label(ctx, s.check_every), gap(6.0), every, gap(6.0), ctx.muted(check_hint, 12.0)].align_x(ctx.start()),
-        column![super::modals::label(ctx, w.recharge_amounts), gap(6.0), vat, gap(6.0), ctx.muted(w.vat_hint, 12.0)].align_x(ctx.start()),
-        column![
+    ]
+    .spacing(18);
+    // With a sub key the server checks the lines on its own schedule.
+    if ctx.may_change() {
+        page = page.push(column![super::modals::label(ctx, s.check_every), gap(6.0), every, gap(6.0), ctx.muted(check_hint, 12.0)].align_x(ctx.start()));
+    }
+    page.push(column![super::modals::label(ctx, w.recharge_amounts), gap(6.0), vat, gap(6.0), ctx.muted(w.vat_hint, 12.0)].align_x(ctx.start()))
+        .push(column![super::modals::label(ctx, w.related_bundles), gap(6.0), related, gap(6.0), ctx.muted(w.related_hint, 12.0)].align_x(ctx.start()))
+        .push(column![
             hline(p.dv, 2.0),
             line(ctx, s.startup, None, ctx.toggle(settings.launch_at_startup, wrap(Msg::Startup))),
             hline(p.dvs, 1.0),
             line(ctx, s.tray, None, ctx.toggle(settings.keep_in_tray, wrap(Msg::KeepInTray))),
             hline(p.dvs, 1.0)
-        ],
-        about(ctx),
-    ]
-    .spacing(18)
-    .into()
+        ])
+        .push(about(ctx))
+        .into()
 }
 
 /// Version, author, links and the update check.

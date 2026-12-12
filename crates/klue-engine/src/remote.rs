@@ -15,6 +15,17 @@ use serde::{Deserialize, Serialize};
 /// The port the server listens on unless told otherwise.
 pub const PORT: u16 = 8443;
 
+/// Whether a server's version ("0.7.1", "0.8.0-beta.1") is `min` or later.
+pub fn at_least(version: &str, min: [u64; 3]) -> bool {
+    let v: Vec<u64> = version.split(['.', '-']).take(3).filter_map(|n| n.parse().ok()).collect();
+    v.as_slice() >= min.as_slice()
+}
+
+/// Whether a server of this version can read `op` (see [`Op::since`](crate::Op::since)).
+pub fn understands(version: &str, op: &crate::Op) -> bool {
+    op.since().is_none_or(|min| at_least(version, min))
+}
+
 /// Request headers that say which device is asking.
 pub const DEVICE_ID: &str = "x-klue-device";
 pub const DEVICE_NAME: &str = "x-klue-device-name";
@@ -64,11 +75,15 @@ pub struct SharedSettings {
     /// Recharge amounts with VAT; the server's messages and reports follow it too.
     #[serde(default)]
     pub vat_included: bool,
+    /// Related bundles as one, in the server's pictures, reports and alerts too. Servers
+    /// before 0.8 don't have it, and leave each computer's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consolidate: Option<bool>,
 }
 
 impl SharedSettings {
     pub fn of(s: &Settings) -> Self {
-        Self { refresh: s.refresh, carrier_order: s.carrier_order.clone(), alerts: s.alerts.clone(), vat_included: s.vat_included }
+        Self { refresh: s.refresh, carrier_order: s.carrier_order.clone(), alerts: s.alerts.clone(), vat_included: s.vat_included, consolidate: Some(s.consolidate) }
     }
 
     pub fn apply_to(&self, s: &mut Settings) {
@@ -76,6 +91,9 @@ impl SharedSettings {
         s.carrier_order = self.carrier_order.clone();
         s.alerts = self.alerts.clone();
         s.vat_included = self.vat_included;
+        if let Some(on) = self.consolidate {
+            s.consolidate = on;
+        }
     }
 }
 
@@ -93,8 +111,9 @@ pub struct Sync {
     /// Every line's id in order, when the order changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Vec<String>>,
-    /// Lines that changed. Their history holds only samples recorded since, unless the line
-    /// is in `history_full`.
+    /// Lines that changed. Their history holds only samples recorded since, and their
+    /// statistics only the days from the first that changed, unless the line is in
+    /// `history_full`.
     pub accounts: Vec<Account>,
     #[serde(default)]
     pub history_full: BTreeSet<String>,
@@ -124,9 +143,12 @@ impl Sync {
             match mirror.accounts.iter_mut().find(|a| a.id == incoming.id) {
                 Some(mine) if !self.history_full.contains(&incoming.id) => {
                     let history = std::mem::take(&mut mine.history);
+                    let stats = std::mem::take(&mut mine.stats);
                     *mine = incoming.clone();
                     mine.history = history;
                     mine.history.merge(&incoming.history);
+                    mine.stats = stats;
+                    mine.stats.merge(&incoming.stats);
                 }
                 Some(mine) => *mine = incoming.clone(),
                 None => mirror.accounts.push(incoming.clone()),
@@ -153,7 +175,7 @@ pub enum Event {
     CaptchaDone { id: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerifyRequest {
     pub carrier: Carrier,
     pub line: LineType,
@@ -161,7 +183,7 @@ pub struct VerifyRequest {
     pub password: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OthersRequest {
     pub carrier: Carrier,
     pub line: LineType,
@@ -170,7 +192,7 @@ pub struct OthersRequest {
     pub password: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddRequest {
     pub carrier: Carrier,
     pub line: LineType,
@@ -255,6 +277,58 @@ pub struct Health {
     /// The machine's CPU and memory, when the server can read them.
     #[serde(default)]
     pub host: Option<Host>,
+    /// What this device may do, when it uses a sub key. A device with the server's own key
+    /// may do everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
+    /// The server found no internet: its refreshes wait until it's back. A field rather than
+    /// a [`Problem`], which older apps couldn't read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
+}
+
+/// A key that shows a device some of the server's lines and nothing else: no settings, no
+/// changes, and refreshes only when allowed. Made in the app by a device with the server's
+/// own key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubKey {
+    pub id: String,
+    /// What the server's owner calls it, "Mom".
+    pub name: String,
+    /// What its devices send, as the server's own key's secret is.
+    pub secret: String,
+    pub lines: Lines,
+    /// Whether its devices may ask for a refresh.
+    pub refresh: bool,
+    pub created_at: DateTime<Utc>,
+    /// Goes up with each change, so its devices take their lines afresh.
+    #[serde(default)]
+    pub generation: u64,
+}
+
+impl SubKey {
+    /// The key to paste into Klue on another device.
+    pub fn key(&self, fingerprint: &str, address: Option<&str>) -> Key {
+        Key { secret: self.secret.clone(), fingerprint: fingerprint.to_string(), address: address.map(String::from) }
+    }
+}
+
+/// A new sub key, or what one becomes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubKeyRequest {
+    pub name: String,
+    pub lines: Lines,
+    pub refresh: bool,
+}
+
+/// What a device with a sub key may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    /// The sub key's id and name.
+    pub key: String,
+    pub name: String,
+    /// Whether it may ask for a refresh.
+    pub refresh: bool,
 }
 
 /// The whole machine the server runs on, the VPS, as its container sees it.
@@ -325,6 +399,9 @@ pub struct Device {
     /// Has the app open and listening now.
     #[serde(default)]
     pub connected: bool,
+    /// The sub key it uses, by id; `None` for the server's own key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -622,6 +699,10 @@ pub struct Sent {
     pub error: Option<String>,
 }
 
+/// What the server says when a sub key asks for what only the server's own key may do.
+/// Apps before 0.8 show it as it is.
+pub const NOT_FOR_SUB_KEYS: &str = "this key only shows some lines: it can't change anything or see the server's settings";
+
 /// The server's answer when a request fails: what went wrong, for the app to word.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "error", rename_all = "snake_case")]
@@ -646,5 +727,17 @@ mod tests {
         assert_eq!(Key::parse(&format!("  {}\n", with.to_text())), Some(with));
         assert_eq!(Key::parse("not a key"), None);
         assert_eq!(Key::parse("short.key"), None);
+    }
+
+    #[test]
+    fn older_servers_dont_get_changes_they_cant_read() {
+        use crate::Op;
+        assert!(at_least("0.8.0", [0, 8, 0]) && at_least("0.8.0-beta.1", [0, 8, 0]) && at_least("0.10.2", [0, 8, 0]));
+        assert!(!at_least("0.7.1", [0, 8, 0]) && !at_least("", [0, 8, 0]));
+        assert!(!understands("0.7.1", &Op::SetConsolidate { on: false }));
+        assert!(understands("0.8.0", &Op::SetConsolidate { on: false }));
+        assert!(understands("0.7.1", &Op::SetVat { included: true }) && !understands("0.6.0", &Op::SetVat { included: true }));
+        // Changes every server knows go to any of them.
+        assert!(understands("0.6.0", &Op::Rename { id: "a".into(), nickname: "b".into() }));
     }
 }

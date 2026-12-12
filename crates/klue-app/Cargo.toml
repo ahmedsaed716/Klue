@@ -23,12 +23,12 @@ ocr-dynamic = ["klue-core/ocr-dynamic"]
 [dependencies]
 klue-core.workspace = true
 klue-engine.workspace = true
+klue-client.workspace = true
 
 auto-launch = "0.6"
 base64 = "0.22"
 chrono.workspace = true
 futures-util = { version = "0.3", default-features = false }
-hostname = "0.4"
 # Native UI: iced with its CPU renderer (no webview, no GPU stack).
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "svg", "image-without-codecs", "tokio", "advanced", "canvas", "x11", "wayland", "crisp"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -36,14 +36,10 @@ interprocess = { version = "2.4", features = ["tokio"] }
 notify-rust = "4.19"
 # The QR code for linking a Telegram chat from a phone.
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
-# Klue Server: HTTPS to a certificate pinned by its fingerprint, so no domain is needed.
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "gzip", "stream", "query"] }
 # Save and Open dialogs for export files; on Linux through the desktop portal.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -73,6 +69,7 @@ extended-description = "Quota, package and renewal info for your WE, Vodafone an
 depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6, libxcb1"
 assets = [
     ["target/release/klue", "usr/bin/", "755"],
+    ["target/release/klue-cli", "usr/bin/", "755"],
     ["../../packaging/linux/klue.desktop", "usr/share/applications/", "644"],
     ["icons/klue-256.png", "usr/share/icons/hicolor/256x256/apps/klue.png", "644"],
 ]

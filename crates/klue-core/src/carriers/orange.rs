@@ -578,6 +578,7 @@ pub(crate) fn mobile_usage(
             valid_until: line.valid_until,
         },
         payments: None,
+        consumption: None,
     })
 }
 
@@ -643,6 +644,7 @@ impl Reading {
             expires_at: self.ends,
             state: if self.inactive { BundleState::Inactive } else { BundleState::Active },
             settle_by: None,
+            parts: Vec::new(),
         })
     }
 }
@@ -932,6 +934,7 @@ pub(crate) fn home_internet_usage(
             valid_until: None,
         },
         payments: None,
+        consumption: None,
     })
 }
 

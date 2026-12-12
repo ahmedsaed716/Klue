@@ -201,7 +201,7 @@ fn table_row(svg: &mut Svg, y: f32, account: &Account, look: &Look) -> f32 {
             svg.text(COL_LEFT + svg.width(&amount, strong) + 3.0, y + 21.0, words::unit_name(b.unit, lang), font(8.5, 600, MUTED), Align::Start);
             let of = if lang == Lang::Ar { format!("من {}", format::amount_short(b.total, b.unit)) } else { format!("of {}", format::amount_short(b.total, b.unit)) };
             svg.text(COL_LEFT, y + 34.0, &of, font(8.5, 400, MUTED), Align::Start);
-            svg.bar(area(COL_SHARE, y + 14.0, 60.0, 5.0), b.remaining_pct() / 100.0, if s.low { DANGER } else { YELLOW }, SURFACE);
+            svg.bundle_bar(area(COL_SHARE, y + 14.0, 60.0, 5.0), b, if s.low { DANGER } else { YELLOW }, SURFACE);
             svg.text(COL_SHARE, y + 34.0, &format!("{:.0}%", b.remaining_pct()), font(8.5, 600, MUTED), Align::Start);
         }
         None => svg.text(COL_LEFT, y + 25.0, "—", font(11.0, 400, MUTED), Align::Start),
@@ -251,7 +251,7 @@ fn figures_strip(svg: &mut Svg, y: f32, account: &Account, look: &Look) -> f32 {
             let amount = format::amount(b.remaining, b.unit);
             svg.text(cols[0] + pad, y + 50.0, &amount, big, Align::Start);
             svg.text(cols[0] + pad + svg.width(&amount, big) + 5.0, y + 50.0, &words::left(b.unit, lang), font(9.5, 700, MUTED), Align::Start);
-            svg.bar(area(cols[0] + pad, y + 59.0, main_w - pad * 2.0, 5.0), b.remaining_pct() / 100.0, if s.low { DANGER } else { YELLOW }, SURFACE);
+            svg.bundle_bar(area(cols[0] + pad, y + 59.0, main_w - pad * 2.0, 5.0), b, if s.low { DANGER } else { YELLOW }, SURFACE);
             let used = if lang == Lang::Ar { format!("استُخدم {} {}", format::amount(b.used(), b.unit), words::unit_name(b.unit, lang)) } else { format!("{} {} used", format::amount(b.used(), b.unit), words::unit_name(b.unit, lang)) };
             svg.text(cols[0] + pad, y + 76.0, &used, quiet, Align::Start);
 
@@ -323,7 +323,7 @@ fn bundle_table(svg: &mut Svg, y: f32, account: &Account, bundles: &[&klue_core:
         svg.text(c_left, ry + 17.0, &left, strong, Align::Start);
         let of = if lang == Lang::Ar { format!("من {}", format::amount_short(b.total, b.unit)) } else { format!("of {}", format::amount_short(b.total, b.unit)) };
         svg.text(c_left + svg.width(&left, strong) + 4.0, ry + 17.0, &of, font(8.0, 400, MUTED), Align::Start);
-        svg.bar(area(c_share, ry + 11.0, 70.0, 5.0), b.remaining_pct() / 100.0, if low { DANGER } else { YELLOW }, SURFACE);
+        svg.bundle_bar(area(c_share, ry + 11.0, 70.0, 5.0), b, if low { DANGER } else { YELLOW }, SURFACE);
         svg.text(W - MARGIN - pad, ry + 17.0, &format!("{:.0}%", b.remaining_pct()), font(8.5, 700, MUTED), Align::End);
     }
     h

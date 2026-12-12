@@ -89,7 +89,8 @@ pub fn banner(key: &Key, port: u16) -> String {
     out.join("\n")
 }
 
-fn write_private(path: &Path, text: &str) -> io::Result<()> {
+/// Writes a file only the server can read, all at once.
+pub fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
     #[cfg(unix)]

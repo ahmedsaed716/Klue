@@ -254,6 +254,19 @@ shows the last data whether or not the server answers. While it's away:
   and the history samples are merged, so the graphs have no gap. Alerts shown here are marked
   as sent, so the server doesn't send them again.
 
+When it's this computer that has no internet, Klue says so rather than blaming the server:
+when the server doesn't answer, Klue tries a bare connection to a few public DNS resolvers,
+and if none answers either, the title bar reads "No internet" with a wifi-off sign, Settings →
+Server says the server isn't to blame (and leaves out the docker commands), and Klue connects
+again as soon as the internet is back. Its usual retries go on all the same, so a network
+that blocks the check can't hold it up; behind a proxy there's no telling, and the check
+always says the internet is there.
+
+The server does the same for itself. A refresh that finds no internet on the VPS leaves the
+line as it was rather than marking it failed, the refreshes wait, and the lines that waited
+go first once it's back. Settings → Server shows "No internet on the server", and adding a
+line says that rather than that the carrier couldn't be reached.
+
 ### Switching back to this computer
 
 Settings → Server → **Switch back to this computer**, at any time:
@@ -271,6 +284,39 @@ Then, either way:
   Telegram, email and webhook settings from the server. It says how many other devices are
   connected, since they lose them too.
 
+## Sub keys
+
+The server's key opens everything: every line and every setting. To show someone some of the
+lines and nothing else (a parent's line on their laptop, the shop's lines on the computer
+there), give them a sub key: Settings → Sub keys → **New sub key**, with who it's for, the
+lines it shows and whether its computers may refresh them. Copy the key and paste it into
+Klue on their computer, in Settings → Server, as with the server's own key.
+
+A computer with a sub key:
+
+- shows its lines, with their history and statistics, as the server checks them, and
+  nothing else of the server's: not its other lines, its settings, its devices or its log;
+- can't rename, archive, remove, add or import lines, or change their alerts or the Home tabs
+  the server keeps; the app leaves out what it can't do, and the server refuses it anyway;
+- refreshes the lines only if the sub key lets it (**Can refresh its lines**), and a refresh
+  it asks for covers only its lines;
+- never gets the passwords, so it can't refresh by itself while the server is away;
+- keeps its theme, language, time format, VAT and **Related bundles** settings to itself;
+- keeps its own lines set aside, as when connecting with the server's key, and gets them
+  back with **Disconnect**.
+
+Changing a sub key's lines reaches its computers at their next sync; **Revoke** shuts them
+out at once, and they say the key was refused. Settings → Sub keys shows which devices use
+each key, and Settings → Server → Devices which key each device uses. Alerts and reports still
+go only where the server's channels send them.
+
+Sub keys need Klue Server 0.8, and Klue 0.8 or later on the computer that uses one. They can
+be made with [klue-cli](cli.md#sub-keys) too:
+
+```sh
+docker exec klue-server klue-cli server keys add Mom --line 4470
+```
+
 ## Settings
 
 Settings gets sections down the side. The first four are always there; the server ones
@@ -286,6 +332,7 @@ appear once a server is connected.
 | Email | The mail server, and destinations: each with its addresses, lines and what it gets | Server |
 | Webhooks | Discord, Slack, Google Chat, Teams, ntfy, any URL; each with its lines and what it gets | Server |
 | Reports | The period, the daily report's time, the language | Server |
+| Sub keys | Keys that show other computers some of the lines | Server |
 
 Refresh interval and carrier order also move to the server, since the server is what
 refreshes. So does **Recharge amounts** (Settings → General): the recharge a line needs to
@@ -293,7 +340,9 @@ renew is shown without VAT, as carriers price their packages, or with Egypt's 14
 the server's messages and reports follow it. Amounts owed (a borrowed bundle) come from the
 carrier with VAT, so without VAT they're shown with it taken off. A server older than 0.7 isn't sent it, since
 it would refuse the change; once updated, a server skips any change it doesn't know rather
-than refusing the rest.
+than refusing the rest. **Related bundles** (Settings → General) is shared the same way:
+**Together**, the default, shows add-ons, rollovers and gifts inside the bundle they add to,
+in a brighter shade on its bar, and alerts on what they add up to.
 
 Settings from 0.6 are carried over when the server starts: the alerts and daily report set
 for Telegram as a whole go to each linked chat, email's recipients become one destination,
@@ -442,6 +491,9 @@ The server keeps little, and keeps it from growing:
 - pictures and PDF reports are made in memory when they're asked for, and never written;
 - history thins out as it ages (every reading for two days, then one an hour to 14 days, then
   one every six hours) and goes after 62 days;
+- what each bundle used is kept apart from the history, as statistics: a number a day, kept
+  for good, and one an hour, kept for about 13 months. Every cycle and month is built from
+  them, so a year of a line's statistics is a few kilobytes;
 - devices not seen for 90 days are forgotten;
 - the server's own log is kept in memory, the last 2,000 lines;
 - what's left behind (a write cut short, copies of a file that couldn't be read) goes once a
@@ -466,6 +518,20 @@ password, webhook addresses) and anything shaped like a token or a password in a
 hidden before a line is printed or kept. The key's banner at start-up is the one exception: it's
 printed on its own, for `docker logs`, and never kept for the console.
 
+## klue-cli on the server
+
+The image has [klue-cli](cli.md), which finds the server it runs next to by itself:
+
+```sh
+docker exec klue-server klue-cli                      # the lines
+docker exec -it klue-server klue-cli refresh          # -it, to type a captcha if one comes up
+docker exec klue-server klue-cli server status
+docker exec -it klue-server klue-cli server keys add Mom --line 4470
+```
+
+It uses the server's own key from the data folder, so it can do anything the app can. Sub
+keys it prints carry the address in `KLUE_ADDRESS` (see [Running it](#running-it)), or none.
+
 ## Branding
 
 Everything the server sends says where it came from, with "Klue" linking to
@@ -484,6 +550,9 @@ Everything the server sends says where it came from, with "Klue" linking to
   has to be able to read the passwords to sign in by itself.
 - Telegram, SMTP and webhook secrets are kept in the same vault, and never appear in the log
   or in what the server says about a failing channel.
+- A sub key is as long and random as the server's own, and is checked on every request:
+  the server answers a sub key's computers with its lines only, and refuses everything else
+  it asks for, whatever the app sends.
 - The server only makes requests to carriers, and to Telegram, mail servers and webhooks the
   user set up. It never contacts klue.wkar.im or anything else.
 
@@ -495,9 +564,11 @@ All in this repository, one Cargo workspace, one version number:
 | --- | --- |
 | `klue-core` | Carriers, the data model, history, alerts, export files |
 | `klue-engine` | Lines, passwords and refreshing: what `Shared` in the app did, for the app and the server alike. Changes to the data are `Op`s, applied the same way on both |
+| `klue-client` | Talking to the server: the pinned HTTPS client the app and klue-cli share |
 | `klue-report` | The images and the PDF report, drawn as SVG |
 | `klue-server` | The server: HTTPS API, sync, channels, scheduler; and its Dockerfile |
 | `klue-app` | The app, with the local engine or the server behind the same `Snapshot` |
+| `klue-cli` | Klue from a terminal ([cli.md](cli.md)): the server, the open app, or the engine itself |
 
 ### Sync
 
@@ -506,14 +577,18 @@ The app reads a `Snapshot` and redraws when a revision counter moves, local or n
 - `GET /v1/events` is a server-sent event stream: new revisions, lines refreshing, alerts for
   the desktop, captchas to solve.
 - On a new revision, `GET /v1/sync?epoch=<epoch>&rev=<rev>` returns what changed: the lines
-  changed since then without their history, the history samples recorded since, removed
-  lines, and the Home tabs and settings if they changed. The first sync, one after a long gap
-  or after the server restarted (a new epoch) sends everything. History samples are merged by
-  time, so sending one twice does no harm.
+  changed since then without their history, the history samples recorded since, each line's
+  statistics from the first day that changed, removed lines, and the Home tabs and settings if
+  they changed. The first sync, one after a long gap or after the server restarted (a new
+  epoch) sends everything; a sub key's epoch carries the key and its version too, so a changed
+  key starts over. History samples are merged by time, so sending one twice does no harm.
 - Changes go up as `POST /v1/ops`; the app applies them to the mirror at once, and the next
   revision confirms them. While the server is away they wait in `server-queue.json`.
 
 Other calls: verify and add a line, refresh, other lines on an account, import and export
 (used to copy everything up and down), the passwords of given lines, readings taken
 offline, server settings and secrets, the proxy test, test messages, a report, health,
-storage clean-up, the log (`GET /v1/logs?after=<line>`, for the console), and erase.
+storage clean-up, the log (`GET /v1/logs?after=<line>`, for the console), sub keys
+(`GET` and `POST /v1/keys`, `PUT` and `DELETE /v1/keys/{id}`), and erase. A sub key may only
+use health, sync, events, the report and, when it's allowed to, refresh, each limited to its
+lines; anything else answers 403.

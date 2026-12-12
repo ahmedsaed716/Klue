@@ -10,6 +10,7 @@ use iced::{
     window::Direction,
 };
 use iced::alignment::Vertical;
+use chrono::{DateTime, Utc};
 use klue_core::{Carrier, format, store::Account};
 
 use super::{Ctx, El, dashboard, empty, hline, home, modals, tile, vline};
@@ -119,21 +120,46 @@ fn server_status<'a>(ctx: &Ctx<'a>, server: &crate::server::Server, synced: Stri
             .on_press(Message::OpenModal(ModalKind::SettingsAt(super::settings::Section::Server)))
             .into()
     };
+    // A sub key's computer refreshes only when its key allows it, and never here on its own.
+    let refresh_all = if ctx.may_refresh() { refresh_all } else { Space::new().into() };
+    let tip = if ctx.may_change() { words::cloud_tip(&name, ctx.lang) } else { words::cloud_tip_sub(&name, ctx.lang) };
     if status.online {
-        return (ctx.tip_long(label(Icon::Cloud, synced, p.cht), words::cloud_tip(&name, ctx.lang)), refresh_all);
+        return (ctx.tip_long(label(Icon::Cloud, synced, p.cht), tip), refresh_all);
     }
     if status.problem.is_none() {
-        return (ctx.tip_long(label(Icon::Cloud, words::connecting_to(&name, ctx.lang), p.chm), words::cloud_tip(&name, ctx.lang)), refresh_all);
+        return (ctx.tip_long(label(Icon::Cloud, words::connecting_to(&name, ctx.lang), p.chm), tip), refresh_all);
     }
     let shown = link.last_seen.or_else(|| ctx.app.snap.data.last_sync());
-    let when = shown.map_or_else(|| ctx.s.not_synced.to_string(), |t| i18n::clock(t, ctx.clock, ctx.lang));
-    let text = label(Icon::CloudOff, words::offline_showing(&when, ctx.lang), p.chm);
+    let when = shown.map(|t| i18n::clock(t, ctx.clock, ctx.lang));
+    // Whose fault it is: this computer's connection, the key, or the server.
+    let offline_here = matches!(status.problem, Some(crate::server::Error::Offline));
+    let text = label(if offline_here { Icon::WifiOff } else { Icon::CloudOff }, words::away_showing(status.problem.as_ref(), when.as_deref(), ctx.lang), p.chm);
+    // A sub key's changes are never sent, so none wait.
+    let pending = if ctx.may_change() { server.pending() } else { 0 };
+    let tip = match status.problem {
+        Some(crate::server::Error::Offline) => words::no_internet_tip(Some(&name), pending, ctx.lang),
+        Some(crate::server::Error::WrongKey) => words::key_refused_tip(&name, ctx.lang),
+        _ => words::offline_tip(&name, pending, ctx.lang),
+    };
+    // Without internet nothing can be refreshed here either.
+    if !ctx.may_change() || offline_here {
+        return (ctx.tip_long(text, tip), Space::new().into());
+    }
     let all = ctx.app.snap.refreshing_all;
     let here = button(ctx.text(w.refresh_here, 12.0, Weight::Semibold, if all { p.chm } else { p.cht }))
         .padding([4, 10])
         .style(theme::chrome_button(p))
         .on_press_maybe((!all && !ctx.app.snap.data.accounts.is_empty()).then_some(Message::RefreshAll));
-    (ctx.tip_long(text, words::offline_tip(&name, server.pending(), ctx.lang)), ctx.tip(here, w.refresh_here_tip))
+    (ctx.tip_long(text, tip), ctx.tip(here, w.refresh_here_tip))
+}
+
+/// The title bar without a server while this computer has no internet. Refresh all stays, to
+/// try again by hand.
+fn no_internet<'a>(ctx: &Ctx<'a>, last: Option<DateTime<Utc>>) -> El<'a> {
+    let p = ctx.p;
+    let when = last.map(|t| i18n::clock(t, ctx.clock, ctx.lang));
+    let text = ctx.row(vec![ctx.icon(Icon::WifiOff, 15.0, p.chm), ctx.text(super::settings::words::no_internet_showing(when.as_deref(), ctx.lang), 12.0, Weight::Normal, p.chm).into()]).spacing(6).align_y(Alignment::Center);
+    ctx.tip_long(container(text).padding([4, 6]), super::settings::words::no_internet_tip(None, 0, ctx.lang))
 }
 
 fn titlebar<'a>(ctx: &Ctx<'a>) -> El<'a> {
@@ -162,6 +188,7 @@ fn titlebar<'a>(ctx: &Ctx<'a>) -> El<'a> {
     );
 
     let (synced, refresh_all) = match crate::server::current() {
+        None if ctx.app.snap.offline && !syncing => (no_internet(ctx, last), refresh_all),
         None => (ctx.text(synced, 12.0, Weight::Normal, p.chm).into(), refresh_all),
         Some(server) => server_status(ctx, &server, synced, refresh_all),
     };
@@ -268,10 +295,14 @@ fn rail<'a>(ctx: &Ctx<'a>) -> El<'a> {
         container(button(content).width(Length::Fill).padding([10, 0]).style(theme::plain(p.ch_act, None, 12.0)).on_press(msg)).padding([0, 8]).into()
     };
     let archived = data.archived().count();
-    let mut col = column(items).spacing(4).push(Space::new().height(Length::Fill)).push(tool(Icon::Plus, s.add, Message::OpenModal(ModalKind::Add(None)), None));
-    // Only once something is archived.
-    if archived > 0 {
-        col = col.push(tool(Icon::Archive, s.archived_rail, Message::OpenModal(ModalKind::Archived), Some(archived)));
+    let mut col = column(items).spacing(4).push(Space::new().height(Length::Fill));
+    // A sub key's computer shows the lines it was given: it adds and archives none.
+    if ctx.may_change() {
+        col = col.push(tool(Icon::Plus, s.add, Message::OpenModal(ModalKind::Add(None)), None));
+        // Only once something is archived.
+        if archived > 0 {
+            col = col.push(tool(Icon::Archive, s.archived_rail, Message::OpenModal(ModalKind::Archived), Some(archived)));
+        }
     }
     let col = col.push(tool(Icon::Sliders, s.settings, Message::OpenModal(ModalKind::Settings), None)).padding([8, 0]).width(92).height(Length::Fill);
     container(col).height(Length::Fill).style(move |_| theme::fill(p.ch, 0.0)).into()
@@ -302,7 +333,7 @@ fn tabs<'a>(ctx: &Ctx<'a>) -> El<'a> {
     let app = ctx.app;
     let current = app.current().map(|a| a.id.clone());
     let shown = app.shown_carrier();
-    let accounts: Vec<&'a Account> = shown.into_iter().flat_map(|carrier| app.snap.data.accounts_for(carrier)).collect();
+    let accounts: Vec<&'a Account> = shown.into_iter().flat_map(|carrier| app.snap.data.accounts_for(carrier)).map(|a| app.snap.shown(a)).collect();
     let mut items: Vec<El<'a>> = accounts
         .iter()
         .enumerate()
@@ -352,11 +383,13 @@ fn tabs<'a>(ctx: &Ctx<'a>) -> El<'a> {
             }
         })
         .collect();
-    let add = button(ctx.row(vec![ctx.icon(Icon::Plus, 15.0, p.mu), ctx.text(ctx.s.add_number, 13.0, Weight::Normal, p.mu).into()]).spacing(8))
-        .padding([8, 12])
-        .style(theme::ghost(p.mu, p.bg, 10.0))
-        .on_press(Message::OpenModal(ModalKind::Add(shown)));
-    items.push(container(add).padding(ctx.pad(0.0, 0.0, 6.0, 4.0)).into());
+    if ctx.may_change() {
+        let add = button(ctx.row(vec![ctx.icon(Icon::Plus, 15.0, p.mu), ctx.text(ctx.s.add_number, 13.0, Weight::Normal, p.mu).into()]).spacing(8))
+            .padding([8, 12])
+            .style(theme::ghost(p.mu, p.bg, 10.0))
+            .on_press(Message::OpenModal(ModalKind::Add(shown)));
+        items.push(container(add).padding(ctx.pad(0.0, 0.0, 6.0, 4.0)).into());
+    }
     let strip = ctx.row(items).spacing(4).align_y(Alignment::End).height(58);
     let scroller = scrollable(container(strip).padding([0, 22])).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)));
     container(super::smooth::smooth(scroller)).width(Length::Fill).height(58).style(move |_| theme::fill(p.strip, 0.0)).into()

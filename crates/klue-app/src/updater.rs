@@ -1,7 +1,7 @@
 //! Installing an update. Nothing gets killed: the running program is renamed aside (Windows
 //! allows that), the new one is copied to its path and started with `--after-update`, and
-//! this one quits. The new one waits for it to exit, then deletes the old file. Disk images
-//! and packages go to the system installer instead.
+//! this one quits. The new one waits for it to exit, then deletes the old file and puts its
+//! klue-cli next to itself. Disk images and packages go to the system installer instead.
 
 use std::path::{Path, PathBuf};
 
@@ -38,7 +38,7 @@ pub fn download_dir(version: &str) -> PathBuf {
 pub fn install(file: &Path) -> Result<Outcome, String> {
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
     if name.ends_with(".zip") {
-        let new = extract_exe_from_zip(file)?;
+        let new = extract_from_zip(file, "Klue.exe")?;
         replace_running(&new)?;
         relaunch()?;
         Ok(Outcome::Restart)
@@ -54,6 +54,9 @@ pub fn install(file: &Path) -> Result<Outcome, String> {
         Err(format!("don't know how to install {name}"))
     }
 }
+
+/// klue-cli's program file, next to Klue's.
+const CLI: &str = if cfg!(windows) { "klue-cli.exe" } else { "klue-cli" };
 
 /// Where an update moves the running program: `Klue.exe.old`.
 fn old_path(exe: &Path) -> PathBuf {
@@ -89,16 +92,23 @@ fn replace_running(new: &Path) -> Result<(), String> {
     replace(&current_exe()?, new)
 }
 
-/// Moves `exe` to [`old_path`] and copies `new` in its place; puts it back on failure.
+/// Moves `exe` to [`old_path`] and copies `new` in its place; puts it back on failure. An `exe`
+/// that isn't there yet is just copied.
 fn replace(exe: &Path, new: &Path) -> Result<(), String> {
     let exe = exe.to_path_buf();
     let old = old_path(&exe);
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(|e| format!("couldn't move {} aside: {e}", exe.display()))?;
+    let moved = match std::fs::rename(&exe, &old) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("couldn't move {} aside: {e}", exe.display())),
+    };
     if let Err(e) = std::fs::copy(new, &exe) {
         let _ = std::fs::remove_file(&exe);
-        let _ = std::fs::rename(&old, &exe);
-        return Err(format!("couldn't put the new Klue at {}: {e}", exe.display()));
+        if moved {
+            let _ = std::fs::rename(&old, &exe);
+        }
+        return Err(format!("couldn't put the new version at {}: {e}", exe.display()));
     }
     #[cfg(unix)]
     {
@@ -123,27 +133,64 @@ fn relaunch() -> Result<(), String> {
     command.spawn().map(|_| ()).map_err(|e| format!("couldn't start the new Klue: {e}"))
 }
 
-/// After an update: delete the old program file (its process has exited by now).
+/// After an update: delete the old program files (their processes have exited by now).
 pub fn cleanup() {
     let Ok(exe) = current_exe() else { return };
-    let old = old_path(&exe);
-    if old.exists() {
-        match std::fs::remove_file(&old) {
-            Ok(()) => tracing::info!("removed {}", old.display()),
-            Err(e) => tracing::warn!("couldn't remove {}: {e}", old.display()),
+    for old in [old_path(&exe), old_path(&exe.with_file_name(CLI))] {
+        if old.exists() {
+            match std::fs::remove_file(&old) {
+                Ok(()) => tracing::info!("removed {}", old.display()),
+                Err(e) => tracing::warn!("couldn't remove {}: {e}", old.display()),
+            }
         }
     }
 }
 
-/// `Klue/Klue.exe` from the Windows zip, extracted next to it.
-fn extract_exe_from_zip(zip_path: &Path) -> Result<PathBuf, String> {
+/// After an update, in the new version: puts its klue-cli next to it, from the download the
+/// update came in. Updating only replaces the running program, and Klue 0.7 knew nothing of
+/// klue-cli, so it would otherwise be missing or stay at the old version. Disk images and
+/// packages bring their own.
+pub fn update_cli() {
+    let Ok(exe) = current_exe() else { return };
+    let cli = exe.with_file_name(CLI);
+    let new = match new_cli(&download_dir(crate::about::VERSION)) {
+        Ok(Some(new)) => new,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("klue-cli wasn't updated: {e}");
+            return;
+        }
+    };
+    match replace(&cli, &new) {
+        Ok(()) => {
+            // Still running somewhere (Windows keeps it then): the next update removes it.
+            let _ = std::fs::remove_file(old_path(&cli));
+            tracing::info!("updated {}", cli.display());
+        }
+        Err(e) => tracing::warn!("klue-cli wasn't updated: {e}"),
+    }
+}
+
+/// The new klue-cli in the folder an update was downloaded to: where the Linux tarball was
+/// unpacked, or out of the Windows zip. None when the update didn't come that way.
+fn new_cli(download: &Path) -> Result<Option<PathBuf>, String> {
+    if let Some(path) = unpacked(download, CLI) {
+        return Ok(Some(path));
+    }
+    let Ok(entries) = std::fs::read_dir(download) else { return Ok(None) };
+    let zip = entries.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")));
+    zip.map(|zip| extract_from_zip(&zip, CLI)).transpose()
+}
+
+/// `Klue/<name>` from the Windows zip, extracted next to it.
+fn extract_from_zip(zip_path: &Path, name: &str) -> Result<PathBuf, String> {
     let file = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("the download isn't a zip archive: {e}"))?;
     let index = (0..archive.len())
-        .find(|&i| archive.by_index(i).is_ok_and(|f| f.name().to_ascii_lowercase().ends_with("klue.exe")))
-        .ok_or("the archive has no Klue.exe")?;
+        .find(|&i| archive.by_index(i).is_ok_and(|f| f.name().rsplit(['/', '\\']).next().is_some_and(|n| n.eq_ignore_ascii_case(name))))
+        .ok_or_else(|| format!("the archive has no {name}"))?;
     let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
-    let out = zip_path.with_file_name("Klue.exe.new");
+    let out = zip_path.with_file_name(format!("{name}.new"));
     let mut target = std::fs::File::create(&out).map_err(|e| e.to_string())?;
     std::io::copy(&mut entry, &mut target).map_err(|e| e.to_string())?;
     Ok(out)
@@ -151,19 +198,20 @@ fn extract_exe_from_zip(zip_path: &Path) -> Result<PathBuf, String> {
 
 /// `klue-<version>/klue` from the Linux tarball, extracted next to it.
 fn extract_from_tarball(tarball: &Path) -> Result<PathBuf, String> {
-    let dir = tarball.parent().ok_or("no folder for the download")?.join("unpacked");
+    let download = tarball.parent().ok_or("no folder for the download")?;
+    let dir = download.join("unpacked");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let status = std::process::Command::new("tar").arg("-xzf").arg(tarball).arg("-C").arg(&dir).status().map_err(|e| format!("couldn't run tar: {e}"))?;
     if !status.success() {
         return Err(format!("tar failed ({status})"));
     }
-    std::fs::read_dir(&dir)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|e| e.path().join("klue"))
-        .find(|p| p.is_file())
-        .ok_or_else(|| "the archive has no klue program".into())
+    unpacked(download, "klue").ok_or_else(|| "the archive has no klue program".into())
+}
+
+/// `klue-<version>/<name>` from the tarball an update unpacked in `download`.
+fn unpacked(download: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(download.join("unpacked")).ok()?.flatten().map(|e| e.path().join(name)).find(|p| p.is_file())
 }
 
 /// Opens a disk image or package.
@@ -222,6 +270,46 @@ mod tests {
         std::fs::remove_file(&new).unwrap();
         assert!(replace(&exe, &new).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"new".to_vec());
+        // A program that isn't there yet, like klue-cli updating from Klue 0.7, is just copied.
+        let (cli, new_cli) = (dir.join("klue-cli"), dir.join("klue-cli.new"));
+        std::fs::write(&new_cli, b"cli").unwrap();
+        replace(&cli, &new_cli).unwrap();
+        assert_eq!(std::fs::read(&cli).unwrap(), b"cli".to_vec());
+        assert!(!old_path(&cli).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finds_klue_cli_in_the_download_an_update_came_in() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("klue-updater-test-{}", uuid::Uuid::new_v4()));
+        // Nothing downloaded, or a disk image or package: nothing to do.
+        assert_eq!(new_cli(&dir.join("klue-update-9.9.0")), Ok(None));
+        std::fs::create_dir_all(dir.join("dmg")).unwrap();
+        std::fs::write(dir.join("dmg/Klue-9.9.0-macos-arm64.dmg"), b"").unwrap();
+        assert_eq!(new_cli(&dir.join("dmg")), Ok(None));
+
+        // The Windows zip has Klue/Klue.exe and Klue/klue-cli.exe; each is found by its own name.
+        std::fs::create_dir_all(dir.join("zip")).unwrap();
+        let zip = dir.join("zip/Klue-9.9.0-windows-x64.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, body) in [("Klue/Klue.exe".to_string(), b"app"), (format!("Klue/{CLI}"), b"cli"), ("Klue/LICENSE.txt".to_string(), b"gpl")] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(body).unwrap();
+        }
+        writer.finish().unwrap();
+        let read = |p: Option<PathBuf>| std::fs::read(p.unwrap()).unwrap();
+        assert_eq!(read(new_cli(&dir.join("zip")).unwrap()), b"cli".to_vec());
+        assert_eq!(read(extract_from_zip(&zip, "Klue.exe").ok()), b"app".to_vec());
+
+        // The Linux tarball, which the update unpacked next to it.
+        let folder = dir.join("tarball/unpacked/klue-9.9.0");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("klue"), b"app").unwrap();
+        std::fs::write(folder.join(CLI), b"cli").unwrap();
+        assert_eq!(new_cli(&dir.join("tarball")), Ok(Some(folder.join(CLI))));
+        assert_eq!(unpacked(&dir.join("tarball"), "klue"), Some(folder.join("klue")));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

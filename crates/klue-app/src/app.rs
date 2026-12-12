@@ -127,6 +127,11 @@ pub enum Message {
     HeroStep(String, bool),
     /// Usage graph: days (`false`) or hours (`true`).
     UsageHours(bool),
+    /// The usage section's view: this cycle, past cycles or months.
+    UsageView(UsageView),
+    /// The cycle or month picked in the usage section, by its start; `None` for the latest
+    /// one over.
+    UsagePick(Option<chrono::DateTime<chrono::Utc>>),
     OpenModal(ModalKind),
     CloseModal,
     Modal(ui::modals::Msg),
@@ -196,6 +201,17 @@ impl UpdateState {
     }
 }
 
+/// What the usage section shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageView {
+    /// This cycle as it goes, from history.
+    Now,
+    /// A bar for each cycle, from the statistics, and one picked day by day.
+    Cycles,
+    /// The same by calendar month.
+    Months,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModalKind {
     /// The Add wizard, from the kind of line when the carrier is given.
@@ -239,6 +255,8 @@ pub struct App {
     pub hero: HashMap<String, String>,
     /// Prefer the hours view when it's available.
     pub usage_hours: bool,
+    pub usage_view: UsageView,
+    pub usage_pick: Option<chrono::DateTime<chrono::Utc>>,
     /// A carrier or tab being dragged to a new place.
     pub drag: Option<Drag>,
     pub modal: Modal,
@@ -320,6 +338,8 @@ impl App {
             selected: HashMap::new(),
             hero: HashMap::new(),
             usage_hours: false,
+            usage_view: UsageView::Now,
+            usage_pick: None,
             drag: None,
             modal: Modal::None,
             captcha: None,
@@ -362,7 +382,7 @@ impl App {
         let data = &self.snap.data;
         let carrier = self.shown_carrier()?;
         let picked = self.selected.get(&carrier).and_then(|id| data.account(id)).filter(|a| a.carrier == carrier && !a.archived);
-        picked.or_else(|| data.accounts_for(carrier).next())
+        picked.or_else(|| data.accounts_for(carrier).next()).map(|a| self.snap.shown(a))
     }
 
     fn title(&self, window: window::Id) -> String {
@@ -598,6 +618,8 @@ impl App {
                 self.drag = Some(Drag { over: item.clone(), item });
                 Task::none()
             }
+            // A sub key's computer can't reorder anything, so its drags stay clicks.
+            Message::DragOver(_) if self.shared.access().is_some() => Task::none(),
             Message::DragOver(over) => {
                 if let Some(drag) = &mut self.drag
                     && matches!(
@@ -655,7 +677,7 @@ impl App {
                 self.shared.update(|d| d.settings.lang = lang);
                 Task::none()
             }
-            Message::Refresh(_) | Message::RefreshAll if self.disclaimer_due() => Task::none(),
+            Message::Refresh(_) | Message::RefreshAll if self.disclaimer_due() || !self.shared.may_refresh() => Task::none(),
             Message::Refresh(id) => {
                 let shared = self.shared.clone();
                 Task::perform(async move { shared.refresh(&id, true).await }, |_| Message::Refreshed)
@@ -665,7 +687,9 @@ impl App {
                 Task::perform(async move { shared.refresh_all().await }, |_| Message::Refreshed)
             }
             Message::SetMain(id, key) => {
-                self.shared.set_main_bundle(&id, key);
+                if self.shared.access().is_none() {
+                    self.shared.set_main_bundle(&id, key);
+                }
                 Task::none()
             }
             Message::HeroStep(id, forward) => {
@@ -686,6 +710,22 @@ impl App {
                 self.usage_hours = hours;
                 Task::none()
             }
+            Message::UsageView(view) => {
+                // Cycles and months are different stretches: start again from the latest.
+                if view != self.usage_view {
+                    self.usage_pick = None;
+                }
+                self.usage_view = view;
+                Task::none()
+            }
+            Message::UsagePick(start) => {
+                self.usage_pick = start;
+                Task::none()
+            }
+            // What a sub key's computer can't change has no dialog there.
+            Message::OpenModal(
+                ModalKind::Add(_) | ModalKind::Rename(_) | ModalKind::Alerts(_) | ModalKind::Archived | ModalKind::Export(_) | ModalKind::Group(_) | ModalKind::GroupLines(_),
+            ) if self.shared.access().is_some() => Task::none(),
             Message::OpenModal(kind) => {
                 let first = match kind {
                     ModalKind::Rename(_) => Some(ui::modals::RENAME_INPUT),

@@ -1,6 +1,7 @@
 //! Views, drawn from [`App`] through a [`Ctx`] (palette, language, clock, RTL helpers).
 
 pub mod add;
+pub mod bars;
 pub mod chart;
 pub mod console;
 pub mod dashboard;
@@ -44,6 +45,10 @@ pub struct Ctx<'a> {
     pub clock: Clock,
     pub s: &'static Strings,
     pub now: DateTime<Utc>,
+    /// With a sub key, whether this computer may refresh now: its key allows it and the
+    /// server answers, as a sub key's lines refresh nowhere else. `None` with the server's own
+    /// key, or without a server.
+    sub_key: Option<bool>,
 }
 
 impl<'a> Ctx<'a> {
@@ -56,7 +61,18 @@ impl<'a> Ctx<'a> {
             clock: settings.clock,
             s: i18n::strings(settings.lang),
             now: app.now,
+            sub_key: crate::server::current().and_then(|s| s.access().map(|a| a.refresh && s.is_online())),
         }
+    }
+
+    /// Whether the lines are this computer's to change: not with a sub key.
+    pub fn may_change(&self) -> bool {
+        self.sub_key.is_none()
+    }
+
+    /// Whether this computer may ask for a refresh: not with a sub key that doesn't allow it.
+    pub fn may_refresh(&self) -> bool {
+        self.sub_key.is_none_or(|refresh| refresh)
     }
 
     pub fn rtl(&self) -> bool {
@@ -244,6 +260,11 @@ impl<'a> Ctx<'a> {
     pub fn meter(&self, fraction: f64, height: f32, color: Color) -> El<'a> {
         bar(fraction, height, color, self.p.sf, Some(self.p.dvs), self.rtl())
     }
+
+    /// [`meter`](Self::meter) for a bundle, in parts when it's consolidated.
+    pub fn bundle_meter(&self, b: &klue_core::Bundle, height: f32, color: Color) -> El<'a> {
+        bundle_bar(b, height, color, self.p.sf, Some(self.p.dvs), self.rtl())
+    }
 }
 
 /// Recolour a monochrome SVG.
@@ -276,6 +297,27 @@ pub fn bar<'a>(fraction: f64, height: f32, color: Color, track: Color, outline: 
             s
         })
         .into()
+}
+
+/// A bundle's bar. A consolidated one shows each part's share in turn: the bundle's own in
+/// `color`, what adds to it in brighter shades of it.
+pub fn bundle_bar<'a>(b: &klue_core::Bundle, height: f32, color: Color, track: Color, outline: Option<Color>, rtl: bool) -> El<'a> {
+    if b.parts.len() < 2 || b.total <= 0.0 {
+        return bar(b.remaining_pct() / 100.0, height, color, track, outline, rtl);
+    }
+    let mut ends = Vec::with_capacity(b.parts.len());
+    let mut sum = 0.0;
+    for p in &b.parts {
+        sum += p.remaining.max(0.0);
+        ends.push((sum / b.total).clamp(0.0, 1.0));
+    }
+    // Longest first, so each part's share shows past the ones before it.
+    let mut layers = vec![bar(0.0, height, color, track, outline, rtl)];
+    for (i, end) in ends.iter().enumerate().rev().filter(|(_, end)| **end > 0.0) {
+        let shade = if i == 0 { color } else { theme::brighter(color, i) };
+        layers.push(bar(*end, height, shade, Color::TRANSPARENT, None, rtl));
+    }
+    iced::widget::Stack::with_children(layers).width(Length::Fill).height(height).into()
 }
 
 pub fn hline<'a>(color: Color, thickness: f32) -> El<'a> {

@@ -38,6 +38,8 @@ pub enum Op {
     SetAlertDefaults { alerts: AlertDefaults },
     /// Recharge amounts with VAT, or the carriers' prices without it. New in 0.7.
     SetVat { included: bool },
+    /// Related bundles as one, or each on its own. New in 0.8.
+    SetConsolidate { on: bool },
     /// Gives every number the alert settings for all numbers, with the share shown in
     /// Settings.
     ApplyAlertDefaults,
@@ -53,10 +55,25 @@ pub enum Op {
 }
 
 impl Op {
+    /// How this computer shows things, which a computer with a sub key keeps to itself.
+    pub fn personal(&self) -> bool {
+        matches!(self, Op::SetVat { .. } | Op::SetConsolidate { .. })
+    }
+
     /// Whether it changes what the password store's index lists: the numbers, their names,
     /// their order and whether they're archived.
     pub fn touches_index(&self) -> bool {
         matches!(self, Op::Rename { .. } | Op::SetArchived { .. } | Op::RemoveAccount { .. } | Op::MoveAccount { .. })
+    }
+
+    /// The first Klue Server version that knows this change, when that's a later one than
+    /// the first. An older server can't read it, so it stays on the computer that made it.
+    pub fn since(&self) -> Option<[u64; 3]> {
+        match self {
+            Op::SetVat { .. } => Some([0, 7, 0]),
+            Op::SetConsolidate { .. } => Some([0, 8, 0]),
+            _ => None,
+        }
     }
 }
 
@@ -99,6 +116,7 @@ pub fn apply(data: &mut AppData, op: &Op) {
         Op::SetRefreshAll { every } => data.settings.refresh = *every,
         Op::SetAlertDefaults { alerts } => data.settings.alerts = alerts.clone(),
         Op::SetVat { included } => data.settings.vat_included = *included,
+        Op::SetConsolidate { on } => data.settings.consolidate = *on,
         Op::ApplyAlertDefaults => {
             data.settings.alerts.percent = Some(data.settings.alerts.percent_or_default());
             data.apply_alert_defaults();

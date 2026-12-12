@@ -16,7 +16,7 @@ use klue_engine::{
 };
 use tokio::sync::{broadcast, oneshot};
 
-use crate::{devices::Devices, sync::Tracker, vault::Vault};
+use crate::{devices::Devices, keys::Keys, sync::Tracker, vault::Vault};
 
 const SETTINGS_FILE: &str = "server.json";
 /// How long a captcha waits for someone to type it.
@@ -29,6 +29,8 @@ pub struct State {
     pub tracker: Mutex<Tracker>,
     pub events: broadcast::Sender<Event>,
     pub devices: Devices,
+    /// Keys that show a device some of the lines.
+    pub keys: Keys,
     pub captchas: Mutex<HashMap<String, oneshot::Sender<Option<String>>>>,
     /// The last error of each channel that failed, by channel name.
     pub channel_errors: Mutex<HashMap<String, String>>,
@@ -52,6 +54,7 @@ impl State {
             tracker: Mutex::new(tracker),
             events: broadcast::channel(256).0,
             devices: Devices::open(data_dir.join("devices.json")),
+            keys: Keys::open(data_dir.join("keys.json")),
             captchas: Mutex::new(HashMap::new()),
             channel_errors: Mutex::new(HashMap::new()),
             telegram: Default::default(),
@@ -136,6 +139,15 @@ impl State {
     pub fn send(&self, event: Event) {
         // No one listening is fine.
         let _ = self.events.send(event);
+    }
+
+    /// Tells the devices where the server is again. A sub key's devices see another epoch
+    /// once their key changed, and take their lines afresh; the devices of a revoked key are
+    /// let go.
+    pub fn keys_changed(&self) {
+        if let Ok(t) = self.tracker.lock() {
+            self.send(Event::Rev { epoch: t.epoch().to_string(), rev: t.rev() });
+        }
     }
 
     /// An alert that came due: to the desktops listening, then to the channels.
@@ -233,6 +245,9 @@ pub async fn follow(state: Arc<State>) {
             (changed.then(|| (t.epoch().to_string(), t.rev())), refreshing)
         };
         if let Some((epoch, rev)) = rev {
+            // Lines removed go from the sub keys that showed them.
+            let ids: std::collections::HashSet<&str> = snap.data.accounts.iter().map(|a| a.id.as_str()).collect();
+            state.keys.retain_lines(|id| ids.contains(id));
             state.send(Event::Rev { epoch, rev });
         }
         if refreshing {

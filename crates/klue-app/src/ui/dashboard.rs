@@ -10,16 +10,18 @@ use klue_core::{
     Bundle, BundleState, Unit, Usage, format,
     history::{self, Analysis},
     model::PaymentKind,
+    stats::{self, Spent},
     store::{Account, BundleAlert, Lang, LeadUnit, Threshold, ThresholdMode},
 };
 
 use super::{
     Ctx, El,
+    bars::{self, Bars, Grid},
     chart::{self, Chart},
     gap, hline, stat, vline,
 };
 use crate::{
-    app::{Message, ModalKind},
+    app::{Message, ModalKind, UsageView},
     assets::Icon,
     i18n,
     theme,
@@ -84,13 +86,16 @@ fn header<'a>(ctx: &Ctx<'a>, account: &'a Account, refreshing: bool) -> El<'a> {
     name.extend(ctx.caution(account, 24.0));
     let who = column![ctx.kicker(&kicker), ctx.row(name).spacing(10).align_y(Alignment::Center), reg].spacing(4).align_x(ctx.start());
     let id = account.id.clone();
-    let tools = ctx
-        .row(vec![
-            ctx.tool(Icon::Refresh, s.refresh, (!refreshing).then(|| Message::Refresh(id.clone())), refreshing),
-            ctx.tool(Icon::Pencil, s.rename, Some(Message::OpenModal(ModalKind::Rename(id.clone()))), false),
-            ctx.tool(Icon::Bell, s.alerts, Some(Message::OpenModal(ModalKind::Alerts(id.clone()))), false),
-        ])
-        .spacing(8);
+    // A sub key's computer changes nothing, and refreshes only when its key allows it.
+    let mut tools: Vec<El<'a>> = Vec::new();
+    if ctx.may_refresh() {
+        tools.push(ctx.tool(Icon::Refresh, s.refresh, (!refreshing).then(|| Message::Refresh(id.clone())), refreshing));
+    }
+    if ctx.may_change() {
+        tools.push(ctx.tool(Icon::Pencil, s.rename, Some(Message::OpenModal(ModalKind::Rename(id.clone()))), false));
+        tools.push(ctx.tool(Icon::Bell, s.alerts, Some(Message::OpenModal(ModalKind::Alerts(id.clone()))), false));
+    }
+    let tools = ctx.row(tools).spacing(8);
     container(ctx.row(vec![container(who).width(Length::Fill).align_x(ctx.start()).into(), tools.into()]).align_y(Alignment::End).spacing(24))
         .padding(super::pad4(0.0, 0.0, 18.0, 0.0))
         .into()
@@ -140,8 +145,10 @@ fn bundle_nav<'a>(ctx: &Ctx<'a>, account: &'a Account, shown: &'a Bundle, is_mai
     };
     let star = if is_main {
         ctx.tip(small(Icon::StarFilled, p.ac, None), s.main_quota)
-    } else {
+    } else if ctx.may_change() {
         ctx.tip(small(Icon::Star, p.mu, Some(Message::SetMain(account.id.clone(), Some(shown.key.clone())))), s.make_main)
+    } else {
+        small(Icon::Star, p.dv, None).into()
     };
     // Arrows follow the bundle order, mirrored in Arabic.
     let (back, ahead) = if ctx.rtl() { (Icon::ChevronRight, Icon::ChevronLeft) } else { (Icon::ChevronLeft, Icon::ChevronRight) };
@@ -219,7 +226,9 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
             }
             if picked {
                 push(&mut line, ctx.text(s.main_picked, 13.0, Weight::Semibold, p.ac_tx).into());
-                line.push(ctx.link(s.main_default, Message::SetMain(account.id.clone(), None)).into());
+                if ctx.may_change() {
+                    line.push(ctx.link(s.main_default, Message::SetMain(account.id.clone(), None)).into());
+                }
             }
         }
         if !line.is_empty() {
@@ -249,7 +258,7 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
         quota = quota.push(gap(18.0)).push(ctx.row(vec![left.into(), super::fill_x(), right.into()]).align_y(Alignment::End));
 
         // Meter with each alert threshold marked.
-        let meter = ctx.meter(m.remaining_pct() / 100.0, 16.0, if frozen { p.dv } else if low { p.danger } else { p.ac });
+        let meter = ctx.bundle_meter(m, 16.0, if frozen { p.dv } else if low { p.danger } else { p.ac });
         let meter: El<'a> = if alert.enabled && m.total > 0.0 {
             let mut parts: Vec<El<'a>> = Vec::new();
             let mut done = 0u16;
@@ -272,6 +281,10 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
         let used_text = if ar { format!("تم استخدام {used} {unit}") } else { format!("{used} {unit} used") };
         let mark_text = if !alert.enabled { String::new() } else if ar { format!("حد التنبيه {mark}") } else { format!("Alert at {mark}") };
         quota = quota.push(gap(6.0)).push(ctx.row(vec![ctx.muted(used_text, 12.0).into(), super::fill_x(), ctx.muted(mark_text, 12.0).into()]));
+        if m.parts.len() > 1 {
+            let fill = if frozen { p.dv } else if low { p.danger } else { p.ac };
+            quota = quota.push(gap(12.0)).push(parts_legend(ctx, m, fill, usage.renews_at));
+        }
 
         let levels: Vec<String> = alert.highest_first(m).iter().map(|t| one_threshold(t, m.unit, ctx.lang)).collect();
         let alert_text = match levels.split_first() {
@@ -283,7 +296,7 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
         };
         quota_foot = column![
             hline(p.dvs, 1.0),
-            foot(ctx, ctx.icon(Icon::Bell, 16.0, p.tx), alert_text, Message::OpenModal(ModalKind::Alerts(account.id.clone()))),
+            foot(ctx, ctx.icon(Icon::Bell, 16.0, p.tx), alert_text, ctx.may_change().then(|| Message::OpenModal(ModalKind::Alerts(account.id.clone())))),
         ]
         .into();
     }
@@ -327,10 +340,13 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
     ]
     .spacing(6)
     .align_x(ctx.start());
-    let renew_foot = column![
-        hline(p.dvs, 1.0),
-        foot(ctx, ctx.toggle(reminder.enabled, Message::Modal(super::modals::Msg::ToggleReminder(id.clone()))), remind_text, Message::OpenModal(ModalKind::Alerts(id))),
-    ];
+    // The reminder is the line's, so a sub key's computer only shows it.
+    let switch = if ctx.may_change() {
+        ctx.toggle(reminder.enabled, Message::Modal(super::modals::Msg::ToggleReminder(id.clone())))
+    } else {
+        ctx.icon(Icon::Clock, 16.0, if reminder.enabled { p.tx } else { p.mu })
+    };
+    let renew_foot = column![hline(p.dvs, 1.0), foot(ctx, switch, remind_text, ctx.may_change().then(|| Message::OpenModal(ModalKind::Alerts(id))))];
 
     // Bodies and footers in separate rows so the footers line up. A Fill spacer won't do: in
     // Arabic the renewal column comes first and would get no height.
@@ -351,14 +367,39 @@ fn overview<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a>
     column![body, feet].into()
 }
 
-/// The row under a card: icon or switch, text, and a "Change" link.
-fn foot<'a>(ctx: &Ctx<'a>, lead: El<'a>, text: String, change: Message) -> El<'a> {
-    container(
-        ctx.row(vec![lead, container(ctx.body(text, 13.5)).width(Length::Fill).align_x(ctx.start()).into(), ctx.link(ctx.s.change, change).into()])
-            .spacing(10),
-    )
-    .padding(super::pad4(10.0, 0.0, 0.0, 0.0))
-    .into()
+/// What a consolidated bundle is made of, each with its shade on the bar: what's left of it,
+/// of how much, and when it ends if that isn't when the line renews.
+fn parts_legend<'a>(ctx: &Ctx<'a>, b: &Bundle, fill: Color, renews: Option<chrono::DateTime<chrono::Utc>>) -> El<'a> {
+    let p = ctx.p;
+    let unit = i18n::unit_name(b.unit, ctx.lang);
+    let rows: Vec<El<'a>> = b
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let shade = if i == 0 { fill } else { theme::brighter(fill, i) };
+            let swatch = container(Space::new()).width(10).height(10).style(theme::bg(shade, 3.0));
+            let mut name = part.name_in(ctx.lang).to_string();
+            if let Some(end) = part.expires_at.filter(|e| renews.is_none_or(|r| (r - *e).num_hours().abs() >= 24)) {
+                name = format!("{name} · {}", i18n::ends_in(end, ctx.now, ctx.lang));
+            }
+            let figure = format!("{} / {} {unit}", format::amount(part.remaining, b.unit), format::amount_short(part.total, b.unit));
+            ctx.row(vec![swatch.into(), ctx.muted(name, 12.0).into(), super::fill_x(), ctx.num(figure, 12.0, Weight::Semibold, p.mu).into()])
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+        })
+        .collect();
+    column(rows).spacing(5).into()
+}
+
+/// The row under a card: icon or switch, text, and a "Change" link when this computer may.
+fn foot<'a>(ctx: &Ctx<'a>, lead: El<'a>, text: String, change: Option<Message>) -> El<'a> {
+    let mut row = vec![lead, container(ctx.body(text, 13.5)).width(Length::Fill).align_x(ctx.start()).into()];
+    if let Some(change) = change {
+        row.push(ctx.link(ctx.s.change, change).into());
+    }
+    container(ctx.row(row).spacing(10)).padding(super::pad4(10.0, 0.0, 0.0, 0.0)).into()
 }
 
 /// Balance and what the carrier says about the line.
@@ -407,6 +448,14 @@ fn money_and_line<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> 
             pairs.push((s.after_quota, i18n::speed(throttled, ctx.lang)));
         }
     }
+    // What the carrier counted on calls and messages.
+    let used = usage.consumption.as_ref();
+    if let Some(calls) = used.and_then(|c| c.calls) {
+        pairs.push((i18n::calls_label(ctx.lang), i18n::minutes(calls, ctx.lang)));
+    }
+    if let Some(sms) = used.and_then(|c| c.sms).filter(|n| *n > 0.0) {
+        pairs.push((i18n::messages_label(ctx.lang), format::grouped(sms, 0)));
+    }
     let mut details = column![ctx.caps(s.line_info)].spacing(8).align_x(ctx.start());
     if pairs.is_empty() {
         details = details.push(ctx.muted("—", 13.5));
@@ -426,6 +475,9 @@ fn money_and_line<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> 
             .collect();
         details = details.push(ctx.row(cells).spacing(16));
     }
+    if let Some(detail) = used.and_then(|c| i18n::calls_detail(c, account.carrier, ctx.lang)) {
+        details = details.push(ctx.muted(detail, 12.0));
+    }
     if let Some(internet) = through {
         let note = ctx.row(vec![ctx.icon(Icon::Info, 14.0, p.mu), ctx.muted(i18n::we_access(internet, ctx.lang), 12.0).line_height(1.45).width(Length::Fill).into()]).spacing(8).align_y(Alignment::Start);
         details = details.push(gap(4.0)).push(note);
@@ -436,8 +488,8 @@ fn money_and_line<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> 
     ctx.row(vec![left.into(), vline(p.dv, 2.0), right.into()]).align_y(Alignment::Start).into()
 }
 
-/// Usage graph for the bundle on the quota card, with averages; just estimates while
-/// there's too little history.
+/// Usage of the bundle on the quota card: this cycle's graph, with averages (just estimates
+/// while there's too little history), or past cycles and months.
 fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a> {
     let p = ctx.p;
     let s = ctx.s;
@@ -451,7 +503,11 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
         (bundle.starts_at, bundle.expires_at)
     };
     let a = history::analyse(account.history.samples(&bundle.key), bundle, since, until, ctx.now);
-    let hours = !a.hourly.is_empty() && (ctx.app.usage_hours || a.daily.is_empty());
+    let view = ctx.app.usage_view;
+    let hours = match view {
+        UsageView::Now => !a.hourly.is_empty() && (ctx.app.usage_hours || a.daily.is_empty()),
+        _ => ctx.app.usage_hours,
+    };
 
     let name = if index == 0 { usage.package_in(ctx.lang).unwrap_or_else(|| bundle.name_in(ctx.lang)) } else { bundle.name_in(ctx.lang) };
     let mut head: Vec<El<'a>> = vec![
@@ -460,7 +516,23 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
         ctx.muted("·", 13.0).into(),
         ctx.muted(name.to_string(), 13.0).into(),
         super::fill_x(),
+        ctx.segmented(
+            [(s.usage_now, UsageView::Now), (s.usage_cycles, UsageView::Cycles), (s.usage_months, UsageView::Months)]
+                .into_iter()
+                .map(|(label, v)| (label.to_string(), v == view, Some(Message::UsageView(v))))
+                .collect(),
+            30.0,
+            12.5,
+        ),
     ];
+    if view != UsageView::Now {
+        head.push(ctx.segmented(vec![(s.usage_days.to_string(), !hours, Some(Message::UsageHours(false))), (s.usage_hours.to_string(), hours, Some(Message::UsageHours(true)))], 30.0, 12.5));
+        let mut section = column![ctx.row(head).spacing(8).align_y(Alignment::Center)].spacing(16).align_x(ctx.start());
+        for part in past(ctx, account, usage, bundle, since, hours) {
+            section = section.push(part);
+        }
+        return container(section).padding(super::pad4(22.0, 0.0, 6.0, 0.0)).into();
+    }
     if a.enough() {
         let (days_ok, hours_ok) = (!a.daily.is_empty(), !a.hourly.is_empty());
         head.push(ctx.segmented_tips(
@@ -472,7 +544,7 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
             12.5,
         ));
     }
-    let mut section = column![ctx.row(head).spacing(8)].spacing(16).align_x(ctx.start());
+    let mut section = column![ctx.row(head).spacing(8).align_y(Alignment::Center)].spacing(16).align_x(ctx.start());
     if !a.enough() {
         let mut body = s.not_enough_body.to_string();
         if let Some(e) = &a.estimate {
@@ -491,6 +563,120 @@ fn usage_graph<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<
         section = section.push(canvas(graph).width(Length::Fill).height(chart::HEIGHT)).push(ctx.muted(note, 12.0));
     }
     container(section).padding(super::pad4(22.0, 0.0, 6.0, 0.0)).into()
+}
+
+/// Past cycles or months from the statistics: a bar for each, and the one picked day by day
+/// or hour by hour, with its figures. `current` is when the cycle under way started.
+fn past<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage, bundle: &'a Bundle, current: Option<chrono::DateTime<chrono::Utc>>, hours: bool) -> Vec<El<'a>> {
+    let p = ctx.p;
+    let s = ctx.s;
+    let months = ctx.app.usage_view == UsageView::Months;
+    let ledger = account.stats.ledger(&bundle.key);
+    let mut periods = ledger.map(|l| if months { l.months(ctx.now) } else { l.cycles(current, ctx.now) }).unwrap_or_default();
+    // The cycle under way is as big as the bundle is now, whatever was added to it.
+    if !months
+        && let Some(last) = periods.last_mut()
+        && bundle.total > 0.0
+    {
+        last.total = Some(bundle.total);
+    }
+    let Some(ledger) = ledger.filter(|_| !periods.is_empty()) else {
+        return vec![notice(ctx, Icon::Info, p.tx, s.nothing_saved_title, s.nothing_saved_body.to_string())];
+    };
+    let n = periods.len();
+    // The latest one that's over, unless one is picked.
+    let picked = ctx.app.usage_pick.and_then(|t| periods.iter().position(|q| q.start == t)).unwrap_or(n.saturating_sub(2));
+    let q = periods[picked];
+    let ongoing = picked + 1 == n;
+    let unit = bundle.unit;
+    let overview = Bars { span: if months { bars::Span::Months } else { bars::Span::Cycles }, bars: periods.clone(), picked: Some(picked), ongoing: true, unit, p, lang: ctx.lang };
+
+    // Its name, between arrows to the one before and after; mirrored in Arabic.
+    let title = if months {
+        i18n::month_label(q.start, ctx.lang)
+    } else {
+        let end = if ongoing { bundle.expires_at.or(usage.renews_at).filter(|e| *e > q.start).unwrap_or(q.end) } else { q.end };
+        i18n::range_label(q.start, end, ctx.lang)
+    };
+    let step = |icon: Icon, to: Option<usize>, tip: &'a str| {
+        let b = button(container(ctx.icon(icon, 15.0, if to.is_some() { p.tx } else { p.dv })).center(Length::Fill))
+            .width(30)
+            .height(30)
+            .padding(0)
+            .style(theme::ghost(p.mu, p.sf, 8.0))
+            .on_press_maybe(to.map(|i| Message::UsagePick(Some(periods[i].start))));
+        ctx.tip(b, tip)
+    };
+    let (back, ahead) = if ctx.rtl() { (Icon::ChevronRight, Icon::ChevronLeft) } else { (Icon::ChevronLeft, Icon::ChevronRight) };
+    let mut title_row: Vec<El<'a>> = vec![step(back, picked.checked_sub(1), s.earlier), ctx.bold(title, 15.0).into(), step(ahead, (picked + 1 < n).then_some(picked + 1), s.later)];
+    if ongoing {
+        title_row.push(ctx.muted(format!("· {}", s.so_far), 13.0).into());
+    }
+
+    // Its days, the first and last counted only from and to its edges.
+    let end = q.end.min(ctx.now);
+    let (first, last) = (stats::local_date(q.start), stats::local_date(end - chrono::Duration::seconds(1)).max(stats::local_date(q.start)));
+    let days: Vec<Spent> = ledger.days(first, last).into_iter().map(|d| Spent { used: ledger.between(d.start.max(q.start), d.end.min(q.end)), ..d }).collect();
+    let grid: Vec<(chrono::DateTime<chrono::Utc>, Option<[f64; 24]>)> = days
+        .iter()
+        .map(|d| {
+            let date = stats::local_date(d.start);
+            let hours = ledger.hours(date).map(|mut h| {
+                // Hours outside it (or that the clocks skipped) count for nothing here.
+                for (i, v) in h.iter_mut().enumerate() {
+                    if stats::local_time(date, i as u32).is_none_or(|at| at + chrono::Duration::hours(1) <= q.start || at >= q.end) {
+                        *v = 0.0;
+                    }
+                }
+                h
+            });
+            (d.start, hours)
+        })
+        .collect();
+
+    let mut out = vec![canvas(overview).width(Length::Fill).height(bars::BARS_HEIGHT).into(), ctx.row(title_row).spacing(6).align_y(Alignment::Center).into()];
+    if let Some(figures) = past_figures(ctx, &q, &days, &grid, unit) {
+        out.push(figures);
+    }
+    out.push(if hours {
+        canvas(Grid { days: grid, unit, p, lang: ctx.lang, clock: ctx.clock }).width(Length::Fill).height(bars::GRID_HEIGHT).into()
+    } else {
+        canvas(Bars { span: bars::Span::Days, bars: days, picked: None, ongoing, unit, p, lang: ctx.lang }).width(Length::Fill).height(bars::BARS_HEIGHT).into()
+    });
+    out.push(ctx.muted(s.past_note, 12.0).into());
+    out
+}
+
+/// What a past cycle or month used: in all, a day on average, its busiest day, and the hour
+/// of the day it used most in.
+fn past_figures<'a>(ctx: &Ctx<'a>, q: &Spent, days: &[Spent], grid: &[(chrono::DateTime<chrono::Utc>, Option<[f64; 24]>)], unit: Unit) -> Option<El<'a>> {
+    let p = ctx.p;
+    let s = ctx.s;
+    let figure = |label: &str, value: El<'a>, sub: String| -> El<'a> {
+        container(column![ctx.caps(label), value, ctx.muted(sub, 12.0)].spacing(3).align_x(ctx.start())).width(Length::FillPortion(1)).align_x(ctx.start()).into()
+    };
+    let amount = |v: f64| -> El<'a> { ctx.num(i18n::quantity(v, unit, ctx.lang), 22.0, Weight::ExtraBold, p.tx).into() };
+    let span = ((q.end.min(ctx.now) - q.start).num_minutes() as f64 / (24.0 * 60.0)).max(1.0 / 24.0);
+    let mut cells = vec![
+        figure(s.used_label, amount(q.used), match q.total {
+            Some(total) => i18n::share_of(q.used, total, unit, ctx.lang),
+            None => i18n::over_days(span, ctx.lang),
+        }),
+        figure(s.per_day, amount(q.used / span), i18n::over_days(span, ctx.lang)),
+    ];
+    if let Some(top) = days.iter().filter(|d| d.used > 0.0).max_by(|a, b| a.used.total_cmp(&b.used)) {
+        cells.push(figure(s.busiest_day, amount(top.used), i18n::day_label(top.start, ctx.lang)));
+    }
+    let mut by_hour = [0.0; 24];
+    for hours in grid.iter().filter_map(|(_, h)| h.as_ref()) {
+        for (sum, v) in by_hour.iter_mut().zip(hours) {
+            *sum += v;
+        }
+    }
+    if let Some((hour, _)) = by_hour.iter().enumerate().filter(|(_, v)| **v > 0.0).max_by(|a, b| a.1.total_cmp(b.1)) {
+        cells.push(figure(s.peak_hour, ctx.num(i18n::hour_range(hour as u32, ctx.clock, ctx.lang), 17.0, Weight::ExtraBold, p.tx).into(), s.peak_hour_sub.to_string()));
+    }
+    Some(ctx.row(cells).spacing(20).align_y(Alignment::Start).into())
 }
 
 /// Today, the averages, and when it runs out at this rate.
@@ -564,21 +750,25 @@ fn bundles<'a>(ctx: &Ctx<'a>, account: &'a Account, usage: &'a Usage) -> El<'a> 
         let name = column![ctx.semi(bundle.name_in(ctx.lang).to_string(), 13.5), kind].spacing(0).align_x(ctx.start());
         let left = ctx
             .row(vec![
-                container(super::bar(bundle.remaining_pct() / 100.0, 6.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()))
+                container(super::bundle_bar(bundle, 6.0, if frozen { p.dv } else if low { p.danger } else { p.ac }, p.sf, None, ctx.rtl()))
                     .width(Length::Fill)
                     .into(),
                 container(ctx.num(format!("{pct:.1}%"), 12.5, Weight::Normal, p.tx)).width(46).align_x(ctx.end()).into(),
             ])
             .spacing(10);
-        let make_main = ctx.tip(
-            iced::widget::button(container(ctx.icon(Icon::Star, 15.0, p.mu)).center(Length::Fill))
-                .width(30)
-                .height(30)
-                .padding(0)
-                .style(theme::ghost(p.mu, p.sf, 8.0))
-                .on_press(Message::SetMain(account.id.clone(), Some(bundle.key.clone()))),
-            s.make_main,
-        );
+        let make_main: El<'a> = if ctx.may_change() {
+            ctx.tip(
+                iced::widget::button(container(ctx.icon(Icon::Star, 15.0, p.mu)).center(Length::Fill))
+                    .width(30)
+                    .height(30)
+                    .padding(0)
+                    .style(theme::ghost(p.mu, p.sf, 8.0))
+                    .on_press(Message::SetMain(account.id.clone(), Some(bundle.key.clone()))),
+                s.make_main,
+            )
+        } else {
+            Space::new().width(30).into()
+        };
         let cells: Vec<El<'a>> = vec![
             container(name).width(cols[0]).align_x(ctx.start()).into(),
             container(ctx.num(format!("{} {unit}", format::amount(bundle.remaining, bundle.unit)), 13.5, Weight::ExtraBold, if frozen { p.mu } else if low { p.danger } else { p.tx }))

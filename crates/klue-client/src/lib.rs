@@ -1,9 +1,10 @@
-//! HTTPS to Klue Server. The server makes its own certificate, so instead of asking a
-//! certificate authority the app trusts the one certificate whose fingerprint came with the
-//! key, whatever name or address it's reached at.
+//! HTTPS to Klue Server, for the Klue app and klue-cli. The server makes its own
+//! certificate, so instead of asking a certificate authority the client trusts the one
+//! certificate whose fingerprint came with the key, whatever name or address it's reached at.
 
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -14,8 +15,8 @@ use klue_core::{FetchError, LineType, Usage, store::Lang};
 use klue_engine::{
     Op,
     remote::{
-        APP_VERSION, CaptchaAnswer, Cleaned, Copied, Copy, DEVICE_ID, DEVICE_NAME, Event, Failure, Health, LogPage, OthersRequest, PORT, ProxySettings, ProxyTest, Reading, RefreshRequest, ReportPeriod,
-        SecretUpdate, Sent, ServerSettings, Sync, TelegramLink, VerifyRequest,
+        APP_VERSION, AddRequest, Added, CaptchaAnswer, Cleaned, Copied, Copy, DEVICE_ID, DEVICE_NAME, Event, Failure, Health, LogPage, OthersRequest, PORT, ProxySettings, ProxyTest, Reading, RefreshRequest, ReportPeriod,
+        SecretUpdate, Sent, ServerSettings, SubKey, SubKeyRequest, Sync, TelegramLink, VerifyRequest,
     },
 };
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -32,10 +33,14 @@ use sha2::{Digest, Sha256};
 pub enum Error {
     /// Nothing answered at the address, or the connection broke.
     Unreachable(String),
+    /// This computer isn't connected to the internet: nothing could have answered.
+    Offline,
     /// Something answered, but with another certificate than the key's.
     WrongServer,
     /// The server didn't take the key.
     WrongKey,
+    /// The key is a sub key, and only the server's own key may do this.
+    NotAllowed,
     /// Signing in to the carrier failed, on the server.
     Fetch(FetchError),
     /// The server answered, but not as expected.
@@ -46,8 +51,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Unreachable(e) => write!(f, "can't reach the server: {e}"),
+            Error::Offline => write!(f, "this computer isn't connected to the internet"),
             Error::WrongServer => write!(f, "the server's certificate isn't the key's"),
             Error::WrongKey => write!(f, "the server didn't take the key"),
+            Error::NotAllowed => write!(f, "this key can't do that"),
             Error::Fetch(e) => write!(f, "{e}"),
             Error::Server(e) => write!(f, "the server said: {e}"),
         }
@@ -79,6 +86,28 @@ pub fn address(text: &str) -> Option<String> {
 pub struct Device {
     pub id: String,
     pub name: String,
+    /// The version of Klue asking.
+    pub version: String,
+}
+
+const DEVICE_FILE: &str = "device-id";
+
+impl Device {
+    /// This computer, as the server lists it: an id kept in `dir` (Klue's data folder, so
+    /// the app and klue-cli on one computer are one device) and the computer's name.
+    pub fn here(dir: &Path, version: &str) -> Device {
+        let path = dir.join(DEVICE_FILE);
+        let id = match std::fs::read_to_string(&path) {
+            Ok(id) if !id.trim().is_empty() => id.trim().to_string(),
+            _ => {
+                let id = uuid::Uuid::new_v4().to_string();
+                let _ = std::fs::write(&path, &id);
+                id
+            }
+        };
+        let name = hostname::get().ok().and_then(|h| h.into_string().ok()).map(|h| h.trim_end_matches(".local").to_string()).filter(|h| !h.is_empty());
+        Device { id, name: name.unwrap_or_else(|| "Klue".into()), version: version.to_string() }
+    }
 }
 
 #[derive(Clone)]
@@ -97,7 +126,6 @@ const SIGN_IN: Duration = Duration::from_secs(150);
 
 impl Client {
     pub fn new(address: &str, secret: &str, fingerprint: &str, device: Device) -> Client {
-        crate::console::hide(secret);
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let pinned = Arc::new(Pinned { fingerprint: fingerprint.to_string(), seen: Mutex::new(None), algorithms: provider.signature_verification_algorithms });
         let tls = || {
@@ -109,7 +137,7 @@ impl Client {
                 .with_no_client_auth()
         };
         let build = |overall: Option<Duration>| {
-            let b = reqwest::Client::builder().tls_backend_preconfigured(tls()).gzip(true).connect_timeout(Duration::from_secs(10)).user_agent(format!("Klue/{}", crate::about::VERSION));
+            let b = reqwest::Client::builder().tls_backend_preconfigured(tls()).gzip(true).connect_timeout(Duration::from_secs(10)).user_agent(format!("Klue/{}", device.version));
             let b = match overall {
                 Some(t) => b.timeout(t),
                 // Keep-alives come every 15 seconds; a quiet minute means the line is dead.
@@ -130,14 +158,18 @@ impl Client {
             .bearer_auth(&self.secret)
             .header(DEVICE_ID, &self.device.id)
             .header(DEVICE_NAME, header_safe(&self.device.name))
-            .header(APP_VERSION, crate::about::VERSION)
+            .header(APP_VERSION, &self.device.version)
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, Error> {
-        let response = request.send().await.map_err(|e| self.unreachable(e))?;
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => return Err(self.unreachable(e).await),
+        };
         match response.status() {
             s if s.is_success() => Ok(response),
             StatusCode::UNAUTHORIZED => Err(Error::WrongKey),
+            StatusCode::FORBIDDEN => Err(Error::NotAllowed),
             StatusCode::UNPROCESSABLE_ENTITY => match response.json::<Failure>().await {
                 Ok(Failure::Fetch { detail }) => Err(Error::Fetch(detail)),
                 Ok(other) => Err(Error::Server(format!("{other:?}"))),
@@ -153,8 +185,9 @@ impl Client {
         }
     }
 
-    /// A failed connection: another certificate than the key's, or no answer at all.
-    fn unreachable(&self, e: reqwest::Error) -> Error {
+    /// A failed connection: another certificate than the key's, no internet here, or no
+    /// answer at all.
+    async fn unreachable(&self, e: reqwest::Error) -> Error {
         let seen = self.pinned.seen.lock().ok().and_then(|s| s.clone());
         if seen.is_some_and(|seen| seen != self.pinned.fingerprint) {
             return Error::WrongServer;
@@ -165,7 +198,7 @@ impl Client {
             detail = inner.to_string();
             source = inner.source();
         }
-        Error::Unreachable(detail)
+        here_or_there(Error::Unreachable(detail)).await
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -189,7 +222,10 @@ impl Client {
 
     /// Whether the address answers with the key's certificate, before the key is tried.
     pub async fn ping(&self) -> Result<(), Error> {
-        let response = self.http.get(format!("{}/v1/ping", self.base)).send().await.map_err(|e| self.unreachable(e))?;
+        let response = match self.http.get(format!("{}/v1/ping", self.base)).send().await {
+            Ok(response) => response,
+            Err(e) => return Err(self.unreachable(e).await),
+        };
         if response.status().is_success() { Ok(()) } else { Err(Error::Server(response.status().to_string())) }
     }
 
@@ -221,6 +257,11 @@ impl Client {
 
     pub async fn others(&self, request: &OthersRequest) -> Result<Vec<(LineType, Usage)>, Error> {
         self.post("/v1/lines/others", request, Some(SIGN_IN)).await
+    }
+
+    /// Adds a line [`verify`](Self::verify) read, with what it read.
+    pub async fn add_line(&self, request: &AddRequest) -> Result<Added, Error> {
+        self.post("/v1/lines", request, None).await
     }
 
     pub async fn copy_out(&self) -> Result<Copy, Error> {
@@ -296,6 +337,25 @@ impl Client {
         response.json().await.map(Some).map_err(|e| Error::Server(e.to_string()))
     }
 
+    /// The sub keys, with their secrets.
+    pub async fn keys(&self) -> Result<Vec<SubKey>, Error> {
+        self.get("/v1/keys").await
+    }
+
+    pub async fn add_key(&self, request: &SubKeyRequest) -> Result<SubKey, Error> {
+        self.post("/v1/keys", request, None).await
+    }
+
+    pub async fn change_key(&self, id: &str, request: &SubKeyRequest) -> Result<SubKey, Error> {
+        let response = self.send(self.request(&self.http, Method::PUT, &format!("/v1/keys/{id}")).json(request)).await?;
+        response.json().await.map_err(|e| Error::Server(e.to_string()))
+    }
+
+    /// Revokes a sub key: its devices are refused from now on.
+    pub async fn remove_key(&self, id: &str) -> Result<(), Error> {
+        self.send(self.request(&self.http, Method::DELETE, &format!("/v1/keys/{id}"))).await.map(|_| ())
+    }
+
     pub async fn telegram_link(&self) -> Result<TelegramLink, Error> {
         self.post("/v1/telegram/link", &(), None).await
     }
@@ -334,6 +394,15 @@ impl Client {
                 }
             }
         }))
+    }
+}
+
+/// A server that can't be reached, as [`Error::Offline`] when it's this computer that reaches
+/// nothing: the server isn't to blame then.
+pub async fn here_or_there(error: Error) -> Error {
+    match error {
+        Error::Unreachable(_) if !klue_core::net::internet().await => Error::Offline,
+        error => error,
     }
 }
 
@@ -395,6 +464,14 @@ impl ServerCertVerifier for Pinned {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_a_server_that_doesnt_answer_is_looked_into() {
+        // What the server said is its own; nothing is looked for.
+        for error in [Error::WrongKey, Error::WrongServer, Error::NotAllowed, Error::Offline, Error::Server("busy".into())] {
+            assert_eq!(here_or_there(error.clone()).await, error);
+        }
+    }
 
     #[test]
     fn addresses_get_the_port_and_lose_the_rest() {

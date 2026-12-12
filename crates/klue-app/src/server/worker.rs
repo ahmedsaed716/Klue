@@ -18,7 +18,7 @@ use futures_util::StreamExt;
 use klue_core::{FetchError, LineType, Usage, alerts::AlertEvent, captcha::BoxFuture};
 use klue_engine::{
     Engine, Op, Remote,
-    remote::{Copy, Event, Health, OthersRequest, ServerSettings, VerifyRequest},
+    remote::{Access, Copy, Event, Health, OthersRequest, ServerSettings, VerifyRequest},
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, watch};
@@ -145,8 +145,18 @@ impl Server {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
+    /// Whether the server answers, without copying the rest of its status.
+    pub fn is_online(&self) -> bool {
+        self.status.lock().is_ok_and(|s| s.online)
+    }
+
     pub fn link(&self) -> Link {
         self.link.lock().expect("link lock").clone()
+    }
+
+    /// What this computer may do, when its key is a sub key.
+    pub fn access(&self) -> Option<Access> {
+        self.link.lock().ok().and_then(|l| l.access.clone())
     }
 
     pub fn update_link(&self, f: impl FnOnce(&mut Link)) {
@@ -172,7 +182,12 @@ impl Server {
         }
     }
 
+    /// How the server is doing, and what it lets this computer do.
     pub fn set_health(&self, health: Health) {
+        if self.link.lock().is_ok_and(|l| l.access != health.access) {
+            let access = health.access.clone();
+            self.update_link(|l| l.access = access);
+        }
         if let Ok(mut s) = self.status.lock() {
             s.health = Some(health);
         }
@@ -213,41 +228,16 @@ impl Server {
     }
 
     /// Sends what's queued, oldest first. Stops at the first that fails; it's sent again
-    /// next time.
+    /// next time. What the key may not do is dropped: sending it again would change nothing.
     async fn flush(&self, engine: &Engine) -> Result<(), Error> {
         loop {
             let Some(next) = self.queue.lock().ok().and_then(|q| q.front().cloned()) else {
                 return Ok(());
             };
-            match &next {
-                Pending::Ops { ops } => {
-                    // A server from before 0.7 refuses a batch with a change it doesn't know.
-                    let ops: Vec<Op> = ops.iter().filter(|op| self.understands(op)).cloned().collect();
-                    if !ops.is_empty() {
-                        self.client.ops(&ops).await?;
-                    }
-                }
-                Pending::Lines { ids } => {
-                    let typed = self.typed.lock().map(|t| t.clone()).unwrap_or_default();
-                    let copy = engine.copy_of(ids, &typed);
-                    if !copy.accounts.is_empty() {
-                        let copied = self.client.copy_in(&copy).await?;
-                        // A line the server had already: it keeps its own id, so this
-                        // computer takes the server's lines afresh.
-                        if copied.merged > 0 {
-                            self.full_sync.store(true, Ordering::Relaxed);
-                        }
-                    }
-                    if let Ok(mut t) = self.typed.lock() {
-                        t.retain(|id, _| !ids.contains(id));
-                    }
-                }
-                Pending::Readings { ids } => {
-                    let readings = engine.readings(ids);
-                    if !readings.is_empty() {
-                        self.client.readings(&readings).await?;
-                    }
-                }
+            match self.send(&next, engine).await {
+                Ok(()) => {}
+                Err(Error::NotAllowed) => tracing::info!("dropped a change this key may not make"),
+                Err(e) => return Err(e),
             }
             if let Ok(mut q) = self.queue.lock() {
                 q.pop_front();
@@ -256,18 +246,44 @@ impl Server {
         }
     }
 
-    /// Whether the server knows `op`. Changes added in later versions are listed here.
-    fn understands(&self, op: &Op) -> bool {
-        let at_least = |min: [u64; 3]| {
-            self.status().health.is_none_or(|h| {
-                let v: Vec<u64> = h.version.split(['.', '-']).take(3).filter_map(|n| n.parse().ok()).collect();
-                v.as_slice() >= min.as_slice()
-            })
-        };
-        match op {
-            Op::SetVat { .. } => at_least([0, 7, 0]),
-            _ => true,
+    async fn send(&self, item: &Pending, engine: &Engine) -> Result<(), Error> {
+        match item {
+            Pending::Ops { ops } => {
+                // A server from before 0.7 refuses a batch with a change it doesn't know.
+                let ops: Vec<Op> = ops.iter().filter(|op| self.understands(op)).cloned().collect();
+                if !ops.is_empty() {
+                    self.client.ops(&ops).await?;
+                }
+            }
+            Pending::Lines { ids } => {
+                let typed = self.typed.lock().map(|t| t.clone()).unwrap_or_default();
+                let copy = engine.copy_of(ids, &typed);
+                if !copy.accounts.is_empty() {
+                    let copied = self.client.copy_in(&copy).await?;
+                    // A line the server had already: it keeps its own id, so this computer
+                    // takes the server's lines afresh.
+                    if copied.merged > 0 {
+                        self.full_sync.store(true, Ordering::Relaxed);
+                    }
+                }
+                if let Ok(mut t) = self.typed.lock() {
+                    t.retain(|id, _| !ids.contains(id));
+                }
+            }
+            Pending::Readings { ids } => {
+                let readings = engine.readings(ids);
+                if !readings.is_empty() {
+                    self.client.readings(&readings).await?;
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// Whether the server knows `op` (see [`Op::since`]); until its health is known, it's
+    /// taken to.
+    fn understands(&self, op: &Op) -> bool {
+        self.status().health.is_none_or(|h| klue_engine::remote::understands(&h.version, op))
     }
 
     async fn sync(&self, engine: &Engine) -> Result<(), Error> {
@@ -301,6 +317,11 @@ impl Server {
     fn behind(&self, epoch: &str, rev: u64) -> bool {
         let link = self.link.lock().expect("link lock");
         link.epoch.as_deref() != Some(epoch) || link.rev != rev
+    }
+
+    /// Whether the server started again since this computer's copy, or its sub key changed.
+    fn new_epoch(&self, epoch: &str) -> bool {
+        self.link.lock().is_ok_and(|l| l.epoch.as_deref() != Some(epoch))
     }
 
     /// Keeps the passwords of lines this computer has none for, when it keeps them.
@@ -342,7 +363,7 @@ impl Server {
 
 impl Remote for Server {
     fn online(&self) -> bool {
-        self.status.lock().is_ok_and(|s| s.online)
+        self.is_online()
     }
 
     fn keep_passwords(&self) -> bool {
@@ -382,7 +403,10 @@ impl Remote for Server {
         Box::pin(async move {
             match RUNTIME.spawn(async move { client.verify(&request).await }).await {
                 Ok(Ok(usage)) => Ok(usage),
+                // The server has no internet, which isn't this computer's to fix.
+                Ok(Err(Error::Fetch(e))) if e.is_no_internet() => Err(FetchError::server_no_internet()),
                 Ok(Err(Error::Fetch(e))) => Err(e),
+                Ok(Err(Error::Offline)) => Err(FetchError::no_internet()),
                 Ok(Err(e)) => Err(FetchError::Network(e.to_string())),
                 Err(e) => Err(FetchError::Network(e.to_string())),
             }
@@ -392,6 +416,10 @@ impl Remote for Server {
     fn others(&self, request: OthersRequest) -> BoxFuture<'_, Vec<(LineType, Usage)>> {
         let client = self.client.clone();
         Box::pin(async move { RUNTIME.spawn(async move { client.others(&request).await.unwrap_or_default() }).await.unwrap_or_default() })
+    }
+
+    fn access(&self) -> Option<Access> {
+        Server::access(self)
     }
 }
 
@@ -412,17 +440,34 @@ async fn run(server: Arc<Server>, engine: Arc<Engine>) {
         if reached {
             wait = Duration::from_secs(2);
         }
+        // A connection that broke may have broken here.
+        let result = super::client::here_or_there(result).await;
+        let offline = matches!(result, Error::Offline);
         tracing::info!("Klue Server: {result}");
         server.set_online(false, Some(result));
+        engine.set_offline(offline);
         engine.touch();
+        // Without internet, back as soon as it is. The usual tries go on all the same, in
+        // case a network that blocks the probes has a way out after all.
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
+            _ = internet_back(), if offline => {}
             _ = server.retry.notified() => {}
             _ = stop.changed() => break,
         }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
     tracing::info!("stopped following Klue Server");
+}
+
+/// Looks for the internet every few seconds, until it's there.
+async fn internet_back() {
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if klue_core::net::internet().await {
+            return;
+        }
+    }
 }
 
 /// Puts the server's own log in the debug console, every two seconds while connected.
@@ -455,8 +500,8 @@ async fn follow_log(server: Arc<Server>) {
                     .collect();
                 crate::console::push_server(lines);
             }
-            // A server from before 0.7 keeps its log to itself.
-            Ok(None) => break,
+            // A server from before 0.7 keeps its log to itself, and a sub key doesn't see it.
+            Ok(None) | Err(Error::NotAllowed) => break,
             Err(_) => {}
         }
     }
@@ -473,19 +518,22 @@ async fn session(server: &Server, engine: &Engine, reached: &mut bool) -> Error 
 async fn session_inner(server: &Server, engine: &Engine, reached: &mut bool) -> Result<(), Error> {
     let client = &server.client;
     let health = client.health().await?;
+    // The server's settings are for its own key only.
+    let owner = health.access.is_none();
+    server.set_health(health);
     // Changes made while away go first, so the sync after has them.
     server.flush(engine).await?;
     server.sync(engine).await?;
-    let settings = client.settings().await.ok();
-    if let Ok(mut s) = server.status.lock() {
-        s.health = Some(health);
-        if settings.is_some() {
+    if owner {
+        let settings = client.settings().await.ok();
+        if let Ok(mut s) = server.status.lock() {
             s.settings = settings;
         }
     }
     let events = client.events().await?;
     *reached = true;
     server.set_online(true, None);
+    engine.set_offline(false);
     // Counted as connected now that the stream is open.
     if let Ok(health) = client.health().await {
         server.set_health(health);
@@ -499,9 +547,15 @@ async fn session_inner(server: &Server, engine: &Engine, reached: &mut bool) -> 
         tokio::select! {
             event = events.next() => match event {
                 Some(Ok(Event::Rev { epoch, rev })) => {
+                    let fresh = server.new_epoch(&epoch);
                     if server.behind(&epoch, rev) || server.full_sync.load(Ordering::Relaxed) {
                         server.sync(engine).await?;
                         server.fetch_passwords(engine).await;
+                    }
+                    // A sub key that changed may let this computer do something else now.
+                    if fresh && let Ok(health) = client.health().await {
+                        server.set_health(health);
+                        engine.touch();
                     }
                 }
                 Some(Ok(Event::Refreshing { ids, all })) => engine.show_refreshing(ids, all),

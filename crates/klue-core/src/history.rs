@@ -128,6 +128,32 @@ impl History {
     }
 }
 
+/// Several bundles' samples added up, each in `unit`: at each time any of them has a sample,
+/// what each had at its latest sample then. A bundle records nothing when it hasn't changed,
+/// so its last sample still holds.
+pub fn sum(series: &[(&[Sample], crate::Unit)], unit: crate::Unit) -> Vec<Sample> {
+    let mut times: Vec<DateTime<Utc>> = series.iter().flat_map(|(s, _)| s.iter().map(|x| x.at)).collect();
+    times.sort();
+    times.dedup();
+    let mut at = vec![0usize; series.len()];
+    times
+        .into_iter()
+        .map(|t| {
+            let (mut remaining, mut total) = (0.0, 0.0);
+            for (i, (samples, from)) in series.iter().enumerate() {
+                while at[i] < samples.len() && samples[at[i]].at <= t {
+                    at[i] += 1;
+                }
+                if let Some(s) = at[i].checked_sub(1).map(|j| samples[j]) {
+                    remaining += crate::model::in_unit(s.remaining, *from, unit);
+                    total += crate::model::in_unit(s.total, *from, unit);
+                }
+            }
+            Sample { at: t, remaining, total }
+        })
+        .collect()
+}
+
 /// A sample as the chart reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -218,7 +244,7 @@ fn tolerance(total: f64) -> f64 {
 
 /// Drops readings that dip and come straight back (e.g. a 0 while the carrier's system
 /// was busy).
-fn without_glitches(samples: &[Sample]) -> Vec<Sample> {
+pub(crate) fn without_glitches(samples: &[Sample]) -> Vec<Sample> {
     let mut out: Vec<Sample> = Vec::with_capacity(samples.len());
     for (i, s) in samples.iter().enumerate() {
         if let (Some(before), Some(after)) = (out.last(), samples.get(i + 1)) {
@@ -234,16 +260,16 @@ fn without_glitches(samples: &[Sample]) -> Vec<Sample> {
     out
 }
 
-/// Samples since the last renewal or top-up: a jump up in what's left, or a new total,
-/// starts over.
+/// Whether the bundle renewed or was topped up between two readings: what's left jumped
+/// up, or the total changed.
+pub(crate) fn renewed(a: Sample, b: Sample) -> bool {
+    let slack = tolerance(a.total);
+    b.remaining > a.remaining + slack || (b.total - a.total).abs() > slack
+}
+
+/// Samples since the last renewal or top-up.
 fn current_stretch(samples: &[Sample]) -> &[Sample] {
-    let start = samples
-        .windows(2)
-        .rposition(|w| {
-            let slack = tolerance(w[0].total);
-            w[1].remaining > w[0].remaining + slack || (w[1].total - w[0].total).abs() > slack
-        })
-        .map_or(0, |i| i + 1);
+    let start = samples.windows(2).rposition(|w| renewed(w[0], w[1])).map_or(0, |i| i + 1);
     &samples[start..]
 }
 
@@ -373,6 +399,7 @@ mod tests {
             expires_at: None,
             state: Default::default(),
             settle_by: None,
+            parts: Vec::new(),
         }
     }
 
