@@ -280,19 +280,10 @@ impl Server {
         Ok(())
     }
 
-    /// Whether the server knows `op`. Changes added in later versions are listed here.
+    /// Whether the server knows `op` (see [`Op::since`]); until its health is known, it's
+    /// taken to.
     fn understands(&self, op: &Op) -> bool {
-        let at_least = |min: [u64; 3]| {
-            self.status().health.is_none_or(|h| {
-                let v: Vec<u64> = h.version.split(['.', '-']).take(3).filter_map(|n| n.parse().ok()).collect();
-                v.as_slice() >= min.as_slice()
-            })
-        };
-        match op {
-            Op::SetVat { .. } => at_least([0, 7, 0]),
-            Op::SetConsolidate { .. } => at_least([0, 8, 0]),
-            _ => true,
-        }
+        self.status().health.is_none_or(|h| klue_engine::remote::understands(&h.version, op))
     }
 
     async fn sync(&self, engine: &Engine) -> Result<(), Error> {

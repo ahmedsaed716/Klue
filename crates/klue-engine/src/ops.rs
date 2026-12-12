@@ -65,6 +65,16 @@ impl Op {
     pub fn touches_index(&self) -> bool {
         matches!(self, Op::Rename { .. } | Op::SetArchived { .. } | Op::RemoveAccount { .. } | Op::MoveAccount { .. })
     }
+
+    /// The first Klue Server version that knows this change, when that's a later one than
+    /// the first. An older server can't read it, so it stays on the computer that made it.
+    pub fn since(&self) -> Option<[u64; 3]> {
+        match self {
+            Op::SetVat { .. } => Some([0, 7, 0]),
+            Op::SetConsolidate { .. } => Some([0, 8, 0]),
+            _ => None,
+        }
+    }
 }
 
 pub fn apply(data: &mut AppData, op: &Op) {

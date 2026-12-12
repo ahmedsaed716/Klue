@@ -15,6 +15,17 @@ use serde::{Deserialize, Serialize};
 /// The port the server listens on unless told otherwise.
 pub const PORT: u16 = 8443;
 
+/// Whether a server's version ("0.7.1", "0.8.0-beta.1") is `min` or later.
+pub fn at_least(version: &str, min: [u64; 3]) -> bool {
+    let v: Vec<u64> = version.split(['.', '-']).take(3).filter_map(|n| n.parse().ok()).collect();
+    v.as_slice() >= min.as_slice()
+}
+
+/// Whether a server of this version can read `op` (see [`Op::since`](crate::Op::since)).
+pub fn understands(version: &str, op: &crate::Op) -> bool {
+    op.since().is_none_or(|min| at_least(version, min))
+}
+
 /// Request headers that say which device is asking.
 pub const DEVICE_ID: &str = "x-klue-device";
 pub const DEVICE_NAME: &str = "x-klue-device-name";
@@ -716,5 +727,17 @@ mod tests {
         assert_eq!(Key::parse(&format!("  {}\n", with.to_text())), Some(with));
         assert_eq!(Key::parse("not a key"), None);
         assert_eq!(Key::parse("short.key"), None);
+    }
+
+    #[test]
+    fn older_servers_dont_get_changes_they_cant_read() {
+        use crate::Op;
+        assert!(at_least("0.8.0", [0, 8, 0]) && at_least("0.8.0-beta.1", [0, 8, 0]) && at_least("0.10.2", [0, 8, 0]));
+        assert!(!at_least("0.7.1", [0, 8, 0]) && !at_least("", [0, 8, 0]));
+        assert!(!understands("0.7.1", &Op::SetConsolidate { on: false }));
+        assert!(understands("0.8.0", &Op::SetConsolidate { on: false }));
+        assert!(understands("0.7.1", &Op::SetVat { included: true }) && !understands("0.6.0", &Op::SetVat { included: true }));
+        // Changes every server knows go to any of them.
+        assert!(understands("0.6.0", &Op::Rename { id: "a".into(), nickname: "b".into() }));
     }
 }

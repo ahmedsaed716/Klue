@@ -160,6 +160,8 @@ klue-cli settings alerts --at 20%,10% --apply # the alerts new lines start with,
 klue-cli settings theme dark                  # theme, language and clock are the app's on this computer
 ```
 
+Klue Server keeps the related bundles setting from 0.8 on. With an older one it's each app's own, as in the app: klue-cli changes the one of the Klue app here that follows the server, and without one says so.
+
 ### Export, import and the report
 
 ```sh
@@ -215,7 +217,7 @@ klue-cli server keys show Mom                              # prints Mom's key ag
 klue-cli server keys remove Mom
 ```
 
-On the server itself (`docker exec`), the key printed has the address in `KLUE_ADDRESS`, as the server's own key does.
+On the server itself (`docker exec`), the key printed has the address in `KLUE_ADDRESS`, as the server's own key does. Sub keys need Klue Server 0.8 or later; with an older one, klue-cli says so.
 
 klue-cli with a sub key shows its lines and their statistics, and refreshes them if it may. Changes are refused (exit code 3). When the sub key is the one the Klue app here follows, how amounts and related bundles show can still change: that stays with the app on this computer, as it does in the app.
 

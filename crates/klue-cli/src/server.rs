@@ -415,7 +415,18 @@ fn print_log(ctx: &Ctx, line: &klue_engine::remote::LogLine) {
 }
 
 async fn keys(ctx: &Ctx, server: &Server, command: &KeysCommand) -> Result<()> {
-    let list = server.client.keys().await?;
+    let list = match server.client.keys().await {
+        Ok(list) => list,
+        // A server from before sub keys doesn't know what's asked.
+        Err(klue_client::Error::Server(e)) if e.starts_with("404") => {
+            let version = server.client.health().await.map(|h| h.version).unwrap_or_default();
+            if version.is_empty() || klue_engine::remote::at_least(&version, [0, 8, 0]) {
+                return Err(klue_client::Error::Server(e).into());
+            }
+            return Err(Fail::other(format!("Sub keys need Klue Server 0.8 or later, and this one is {version}: update it first (see Updating in docs/server.md).")));
+        }
+        Err(e) => return Err(e.into()),
+    };
     match command {
         KeysCommand::List => {
             let devices = server.client.health().await.map(|h| h.devices).unwrap_or_default();

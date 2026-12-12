@@ -96,6 +96,8 @@ pub struct View {
     pub access: Option<Access>,
     /// The server's name, when the lines are there.
     pub server: Option<String>,
+    /// The server's version, when the lines are there.
+    pub version: Option<String>,
     /// Shown from this computer's copy since the server can't be reached, and why.
     pub stale: Option<String>,
     /// Whether Klue's notice has been accepted where the signing in happens: always, on a
@@ -107,7 +109,7 @@ pub struct View {
 impl View {
     fn new(data: AppData, refreshing: BTreeSet<String>, offline: bool, demo: bool) -> View {
         let shown = klue_engine::as_shown(&data);
-        View { data, refreshing, offline, demo, access: None, server: None, stale: None, accepted: true, shown }
+        View { data, refreshing, offline, demo, access: None, server: None, version: None, stale: None, accepted: true, shown }
     }
 
     /// A line as the app shows it: its related bundles together, when that's the setting.
@@ -260,7 +262,16 @@ impl Backend {
                     _ => Err(Fail::NotAllowed(NOT_ALLOWED.into())),
                 }
             }
-            Backend::Server(s) => Ok(s.client.ops(&ops).await?),
+            Backend::Server(s) => {
+                // A server older than a change skips it, and leaves that setting to each
+                // computer: as the app does, it goes to the app on this one.
+                let old = view.version.as_deref().and_then(|v| ops.iter().find(|op| !klue_engine::remote::understands(v, op)).map(|op| (v, op)));
+                let Some((version, op)) = old else { return Ok(s.client.ops(&ops).await?) };
+                match (s.via, &s.dir) {
+                    (Via::App, Some(dir)) if ops.iter().all(Op::personal) => done(Backend::local(dir).await?.ask(Request::Ops { ops }).await?),
+                    _ => Err(Fail::other(too_old(version, op))),
+                }
+            }
             _ => done(self.ask(Request::Ops { ops }).await?),
         }
     }
@@ -479,7 +490,8 @@ impl Server {
         let mut data = AppData::default();
         sync.apply_to(&mut data);
         // The app's own settings stay its own, and with a sub key, so does how it shows
-        // amounts and related bundles.
+        // amounts and related bundles. A server before 0.8 leaves related bundles to each
+        // computer too.
         let health = health.ok();
         let access = health.as_ref().and_then(|h| h.access.clone());
         if let (Via::App, Some(dir)) = (self.via, &self.dir) {
@@ -489,11 +501,14 @@ impl Server {
             data.settings.clock = mine.clock;
             if access.is_some() {
                 data.settings.vat_included = mine.vat_included;
+            }
+            if access.is_some() || sync.settings.as_ref().is_some_and(|s| s.consolidate.is_none()) {
                 data.settings.consolidate = mine.consolidate;
             }
         }
         let mut view = View::new(data, sync.refreshing.clone(), health.as_ref().is_some_and(|h| h.offline), false);
         view.access = access;
+        view.version = health.as_ref().map(|h| h.version.clone());
         view.server = health.map(|h| h.name);
         Ok(view)
     }
@@ -661,6 +676,17 @@ fn unexpected(reply: Reply) -> Fail {
         Reply::Failed { error } => Fail::fetch(&error),
         other => Fail::other(format!("Unexpected answer from the Klue app: {other:?}")),
     }
+}
+
+/// Why a server older than `op` can't keep it.
+fn too_old(version: &str, op: &Op) -> String {
+    let since = op.since().map(|[a, b, c]| format!("{a}.{b}.{c}")).unwrap_or_default();
+    let what = match op {
+        Op::SetVat { .. } => "Recharge amounts",
+        Op::SetConsolidate { .. } => "Related bundles",
+        _ => return format!("Klue Server {version} can't take this change: it needs {since} or later."),
+    };
+    format!("Klue Server {version} doesn't keep the {what} setting: until it's {since} or later, each Klue app keeps its own, in Settings → General.")
 }
 
 /// What can go wrong asking the open app.
