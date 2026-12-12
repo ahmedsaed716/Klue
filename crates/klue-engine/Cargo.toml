@@ -16,3 +16,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+# The token klue-cli and the open app prove they share (see control.rs).
+sha2 = "0.10"
+uuid.workspace = true

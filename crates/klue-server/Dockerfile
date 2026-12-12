@@ -4,6 +4,7 @@
 #   docker run -d --name klue-server --restart unless-stopped --log-opt max-size=10m --log-opt max-file=3 \
 #     -p 8443:8443 -v klue-data:/data klue-server
 #   docker logs klue-server
+#   docker exec klue-server klue-cli lines
 #
 # TZ sets when the daily report goes out; Klue's carriers are Egyptian, so Cairo by default.
 # `--build-arg VERSION=<the version in Cargo.toml>` labels the image with its version, which
@@ -14,11 +15,13 @@ FROM rust:1-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang pkg-config && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p klue-server
+# klue-cli here asks the server, so it goes without its own WE captcha model; built
+# together, its default features would put the model in the server too.
+RUN cargo build --release --locked -p klue-server -p klue-cli --no-default-features
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/target/release/klue-server /usr/local/bin/klue-server
+COPY --from=build /src/target/release/klue-server /src/target/release/klue-cli /usr/local/bin/
 ENV KLUE_DATA=/data TZ=Africa/Cairo
 VOLUME /data
 EXPOSE 8443

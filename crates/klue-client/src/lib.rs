@@ -1,9 +1,10 @@
-//! HTTPS to Klue Server. The server makes its own certificate, so instead of asking a
-//! certificate authority the app trusts the one certificate whose fingerprint came with the
-//! key, whatever name or address it's reached at.
+//! HTTPS to Klue Server, for the Klue app and klue-cli. The server makes its own
+//! certificate, so instead of asking a certificate authority the client trusts the one
+//! certificate whose fingerprint came with the key, whatever name or address it's reached at.
 
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -14,7 +15,7 @@ use klue_core::{FetchError, LineType, Usage, store::Lang};
 use klue_engine::{
     Op,
     remote::{
-        APP_VERSION, CaptchaAnswer, Cleaned, Copied, Copy, DEVICE_ID, DEVICE_NAME, Event, Failure, Health, LogPage, OthersRequest, PORT, ProxySettings, ProxyTest, Reading, RefreshRequest, ReportPeriod,
+        APP_VERSION, AddRequest, Added, CaptchaAnswer, Cleaned, Copied, Copy, DEVICE_ID, DEVICE_NAME, Event, Failure, Health, LogPage, OthersRequest, PORT, ProxySettings, ProxyTest, Reading, RefreshRequest, ReportPeriod,
         SecretUpdate, Sent, ServerSettings, SubKey, SubKeyRequest, Sync, TelegramLink, VerifyRequest,
     },
 };
@@ -85,6 +86,28 @@ pub fn address(text: &str) -> Option<String> {
 pub struct Device {
     pub id: String,
     pub name: String,
+    /// The version of Klue asking.
+    pub version: String,
+}
+
+const DEVICE_FILE: &str = "device-id";
+
+impl Device {
+    /// This computer, as the server lists it: an id kept in `dir` (Klue's data folder, so
+    /// the app and klue-cli on one computer are one device) and the computer's name.
+    pub fn here(dir: &Path, version: &str) -> Device {
+        let path = dir.join(DEVICE_FILE);
+        let id = match std::fs::read_to_string(&path) {
+            Ok(id) if !id.trim().is_empty() => id.trim().to_string(),
+            _ => {
+                let id = uuid::Uuid::new_v4().to_string();
+                let _ = std::fs::write(&path, &id);
+                id
+            }
+        };
+        let name = hostname::get().ok().and_then(|h| h.into_string().ok()).map(|h| h.trim_end_matches(".local").to_string()).filter(|h| !h.is_empty());
+        Device { id, name: name.unwrap_or_else(|| "Klue".into()), version: version.to_string() }
+    }
 }
 
 #[derive(Clone)]
@@ -103,7 +126,6 @@ const SIGN_IN: Duration = Duration::from_secs(150);
 
 impl Client {
     pub fn new(address: &str, secret: &str, fingerprint: &str, device: Device) -> Client {
-        crate::console::hide(secret);
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let pinned = Arc::new(Pinned { fingerprint: fingerprint.to_string(), seen: Mutex::new(None), algorithms: provider.signature_verification_algorithms });
         let tls = || {
@@ -115,7 +137,7 @@ impl Client {
                 .with_no_client_auth()
         };
         let build = |overall: Option<Duration>| {
-            let b = reqwest::Client::builder().tls_backend_preconfigured(tls()).gzip(true).connect_timeout(Duration::from_secs(10)).user_agent(format!("Klue/{}", crate::about::VERSION));
+            let b = reqwest::Client::builder().tls_backend_preconfigured(tls()).gzip(true).connect_timeout(Duration::from_secs(10)).user_agent(format!("Klue/{}", device.version));
             let b = match overall {
                 Some(t) => b.timeout(t),
                 // Keep-alives come every 15 seconds; a quiet minute means the line is dead.
@@ -136,7 +158,7 @@ impl Client {
             .bearer_auth(&self.secret)
             .header(DEVICE_ID, &self.device.id)
             .header(DEVICE_NAME, header_safe(&self.device.name))
-            .header(APP_VERSION, crate::about::VERSION)
+            .header(APP_VERSION, &self.device.version)
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, Error> {
@@ -235,6 +257,11 @@ impl Client {
 
     pub async fn others(&self, request: &OthersRequest) -> Result<Vec<(LineType, Usage)>, Error> {
         self.post("/v1/lines/others", request, Some(SIGN_IN)).await
+    }
+
+    /// Adds a line [`verify`](Self::verify) read, with what it read.
+    pub async fn add_line(&self, request: &AddRequest) -> Result<Added, Error> {
+        self.post("/v1/lines", request, None).await
     }
 
     pub async fn copy_out(&self) -> Result<Copy, Error> {

@@ -249,6 +249,18 @@ impl Engine {
         self.revision.send_modify(|r| *r += 1);
     }
 
+    /// Whether this version's notice has been accepted on this computer: Klue signs in to
+    /// carriers only once it is. The demo signs in nowhere, so it never waits.
+    pub fn notice_accepted(&self) -> bool {
+        self.demo || self.data.lock().expect("data lock").settings.accepted_disclaimer.as_deref() == Some(self.version.as_str())
+    }
+
+    /// Records that this version's notice was read and accepted.
+    pub fn accept_notice(&self) {
+        let version = self.version.clone();
+        self.update(|d| d.settings.accepted_disclaimer = Some(version));
+    }
+
     /// Changes the data, saves it and notifies the windows. For what's this computer's own
     /// (theme, language and the like); shared changes go through [`apply`](Self::apply).
     pub fn update<R>(&self, f: impl FnOnce(&mut AppData) -> R) -> R {

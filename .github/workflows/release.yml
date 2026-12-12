@@ -93,7 +93,7 @@ jobs:
         run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> "$GITHUB_ENV"
 
       - name: Build
-        run: cargo build --release --locked -p klue-app --target ${{ matrix.target }} 2>&1 | tee build.log
+        run: cargo build --release --locked -p klue-app -p klue-cli --target ${{ matrix.target }} 2>&1 | tee build.log
 
       - name: Package
         run: packaging/package.sh "${{ matrix.name }}" "${{ matrix.target }}" "$KLUE_VERSION" 2>&1 | tee -a build.log

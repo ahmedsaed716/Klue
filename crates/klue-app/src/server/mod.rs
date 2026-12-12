@@ -1,7 +1,7 @@
 //! Klue Server from the app's side: the link to it, connecting (which sets this computer's
 //! own data aside), and switching back. See docs/server.md.
 
-pub mod client;
+pub use klue_client as client;
 mod worker;
 
 use std::{
@@ -24,7 +24,6 @@ const LINK_FILE: &str = "server.json";
 const QUEUE_FILE: &str = "server-queue.json";
 /// This computer's own data, set aside while a server holds the lines.
 const BACKUP_FILE: &str = "klue.before-server.json";
-const DEVICE_FILE: &str = "device-id";
 /// The key's secret, in the credential store.
 const KEY_ENTRY: &str = "server-key";
 
@@ -101,19 +100,11 @@ fn set_current(server: Option<Arc<Server>>) {
     }
 }
 
-/// This computer, as the server lists it.
-pub fn device(dir: &Path) -> Device {
-    let path = dir.join(DEVICE_FILE);
-    let id = match std::fs::read_to_string(&path) {
-        Ok(id) if !id.trim().is_empty() => id.trim().to_string(),
-        _ => {
-            let id = uuid::Uuid::new_v4().to_string();
-            let _ = std::fs::write(&path, &id);
-            id
-        }
-    };
-    let name = hostname::get().ok().and_then(|h| h.into_string().ok()).map(|h| h.trim_end_matches(".local").to_string()).filter(|h| !h.is_empty());
-    Device { id, name: name.unwrap_or_else(|| "Klue".into()) }
+/// A client for the server at `address`, from this computer. The secret is hidden from the
+/// debug console first.
+fn client(address: &str, secret: &str, fingerprint: &str, dir: &Path) -> Client {
+    crate::console::hide(secret);
+    Client::new(address, secret, fingerprint, Device::here(dir, crate::about::VERSION))
 }
 
 /// Follows the saved server again, when Klue starts.
@@ -123,7 +114,7 @@ pub fn resume(engine: &Arc<Engine>, dir: &Path) -> Option<Arc<Server>> {
         return None;
     }
     let secret = link.secret.clone().or_else(|| Secrets::new().get_named(KEY_ENTRY)).unwrap_or_default();
-    let client = Client::new(&link.address, &secret, &link.fingerprint, device(dir));
+    let client = client(&link.address, &secret, &link.fingerprint, dir);
     Some(follow(engine, Server::new(client, link, dir.to_path_buf())))
 }
 
@@ -138,7 +129,7 @@ fn follow(engine: &Arc<Engine>, server: Arc<Server>) -> Arc<Server> {
 pub async fn check(dir: PathBuf, address: String, key: Key) -> Result<Health, Error> {
     RUNTIME
         .spawn(async move {
-            let client = Client::new(&address, &key.secret, &key.fingerprint, device(&dir));
+            let client = client(&address, &key.secret, &key.fingerprint, &dir);
             client.ping().await?;
             client.health().await
         })
@@ -175,7 +166,7 @@ pub async fn connect(engine: Arc<Engine>, c: Connect) -> Result<Connected, Error
     let (link, client, connected) = RUNTIME
         .spawn(async move {
             let engine = worker_engine;
-            let client = Client::new(&c.address, &c.key.secret, &c.key.fingerprint, device(&dir));
+            let client = client(&c.address, &c.key.secret, &c.key.fingerprint, &dir);
             let health = client.health().await?;
             let access = health.access.clone();
 
@@ -254,7 +245,7 @@ pub fn change_key(engine: &Arc<Engine>, key: &Key) -> Option<Arc<Server>> {
         link.secret = Some(key.secret.clone());
     }
     link.save(&dir);
-    let client = Client::new(&link.address, &key.secret, &key.fingerprint, device(&dir));
+    let client = client(&link.address, &key.secret, &key.fingerprint, &dir);
     Some(follow(engine, Server::new(client, link, dir)))
 }
 
@@ -342,8 +333,8 @@ mod tests {
         };
         link.save(&dir);
         assert_eq!(Link::load(&dir), Some(link));
-        let device = device(&dir);
-        assert_eq!(super::device(&dir).id, device.id, "the device keeps its id");
+        let device = Device::here(&dir, "0.8.0");
+        assert_eq!(Device::here(&dir, "0.8.0").id, device.id, "the device keeps its id");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

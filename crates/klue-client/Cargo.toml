@@ -1,0 +1,27 @@
+[package]
+name = "klue-client"
+description = "HTTPS to Klue Server, pinned to its certificate: shared by the Klue app and klue-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+klue-core.workspace = true
+klue-engine.workspace = true
+
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false }
+hostname = "0.4"
+# The server makes its own certificate, so the client trusts the one whose fingerprint came
+# with the key rather than a certificate authority.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "gzip", "stream", "query"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

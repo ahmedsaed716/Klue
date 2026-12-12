@@ -164,7 +164,7 @@ pub enum Event {
     CaptchaDone { id: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerifyRequest {
     pub carrier: Carrier,
     pub line: LineType,
@@ -172,7 +172,7 @@ pub struct VerifyRequest {
     pub password: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OthersRequest {
     pub carrier: Carrier,
     pub line: LineType,
@@ -181,7 +181,7 @@ pub struct OthersRequest {
     pub password: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AddRequest {
     pub carrier: Carrier,
     pub line: LineType,

@@ -74,6 +74,9 @@ fn main() -> iced::Result {
     }
     let dir = store.dir().to_path_buf();
     let shared = shared::new(store, demo);
+    if !demo {
+        instance::serve(shared.clone(), &dir);
+    }
     // Connected to Klue Server: the lines are there, and this copy follows it.
     server::resume(&shared, &dir);
     app::run(shared, minimized || quick_view, quick_view, debug)
