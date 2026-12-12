@@ -2,14 +2,12 @@ import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
-  ArrowLeft,
   Check,
   CheckCircle2,
   Crown,
   Eye,
   EyeOff,
   Home,
-  Info,
   Loader2,
   Lock,
   PhoneCall,
@@ -240,6 +238,13 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
     }
   };
 
+  const portalAppName =
+    carrier === 'we'
+      ? 'My WE'
+      : carrier === 'vodafone'
+        ? 'Ana Vodafone'
+        : 'My Orange';
+
   const stepTitle = pendingImportPayload
     ? t('settings.data.unlockTitle')
     : step === 1
@@ -247,7 +252,7 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
       : step === 2
         ? t('modals.addLine.step2Title')
         : step === 3
-          ? t('modals.addLine.step3Title', { carrier: t(`carriers.${carrier}`) })
+          ? t('modals.addLine.step3PortalTitle', { portal: portalAppName })
           : t('modals.addLine.step4Title');
 
   const stepsMeta: Array<{ num: WizardStep; label: string }> = [
@@ -628,41 +633,27 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
                   })}
             </div>
           ) : step === 3 ? (
-            /* ── STEP 3: Sign In Form ────────────────────────────────────────── */
+            /* ── STEP 3: Centered Portal Sign In Form (My WE / Ana Vodafone / My Orange) ── */
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div
-                className="flex items-center gap-3 rounded-xl px-3.5 py-2.5"
-                style={{
-                  backgroundColor: 'var(--bg-raised)',
-                  border: '1px solid var(--border-default)',
-                }}
-              >
-                <CarrierLogo carrier={carrier} size="sm" />
-                <div className="text-xs font-semibold">
-                  {t(`carriers.${carrier}`)} · {t(`lineTypes.${lineType}`)}
+              {/* Centered Carrier Logo + Portal Name + Line Type */}
+              <div className="flex flex-col items-center py-2 text-center">
+                <CarrierLogo carrier={carrier} size="lg" />
+                <div className="mt-2.5 text-lg font-extrabold tracking-tight">
+                  {portalAppName}
+                </div>
+                <div className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {t(`carriers.${carrier}`)} ·{' '}
+                  {carrier === 'we' && isOneHome
+                    ? t('modals.addLine.oneHomeTitle')
+                    : t(`lineTypes.${lineType}`)}
                 </div>
               </div>
 
-              {(carrier === 'we' || (carrier === 'orange' && lineType === 'landline')) && (
-                <div
-                  className="flex items-start gap-2 rounded-xl px-3.5 py-2.5 text-xs"
-                  style={{
-                    backgroundColor: 'var(--brand-accent-subtle)',
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--brand-accent)' }} />
-                  <span>
-                    {carrier === 'orange'
-                      ? t('modals.addLine.hintOrangeDsl')
-                      : t('modals.addLine.hintWe')}
-                  </span>
-                </div>
-              )}
-
               <div>
-                <label className="mb-1 block text-xs font-semibold">
-                  {t('modals.addLine.number')}
+                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  {carrier === 'we' && lineType !== 'mobile'
+                    ? t('modals.addLine.landlineNumberLabel')
+                    : t('modals.addLine.mobileNumberLabel')}
                 </label>
                 <input
                   type="text"
@@ -672,50 +663,60 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
                   value={number}
                   onChange={(e) => setNumber(e.target.value)}
                   placeholder={
-                    carrier === 'we'
-                      ? t('modals.addLine.numberPlaceholderWe')
-                      : t('modals.addLine.numberPlaceholderMobile')
+                    carrier === 'we' && lineType !== 'mobile'
+                      ? '02 2345 6789'
+                      : '010 1234 5678'
                   }
-                  className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none"
+                  className="w-full rounded-xl px-4 py-2.5 text-sm outline-none transition focus:ring-2"
                   style={{
                     backgroundColor: 'var(--bg-input)',
-                    border: '1px solid var(--border-default)',
+                    border: '1.5px solid var(--brand-primary)',
                     color: 'var(--text-primary)',
                   }}
                 />
+                <p className="mt-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {carrier === 'we' && lineType !== 'mobile'
+                    ? t('modals.addLine.numberHelpWeLandline', { portal: portalAppName })
+                    : carrier === 'orange' && lineType === 'landline'
+                      ? t('modals.addLine.hintOrangeDsl')
+                      : t('modals.addLine.numberHelpMobile', { portal: portalAppName })}
+                </p>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold">
-                  {t('modals.addLine.password')}
+                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  {t('modals.addLine.accountPasswordLabel')}
                 </label>
-                <div className="relative">
+                <div className="flex items-center gap-2">
                   <input
                     type={showPassword ? 'text' : 'password'}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={t('modals.addLine.passwordPlaceholder')}
-                    className="w-full rounded-xl px-3.5 py-2.5 pe-10 text-sm outline-none"
+                    className="w-full rounded-xl px-4 py-2.5 text-sm outline-none"
                     style={{
                       backgroundColor: 'var(--bg-input)',
-                      border: '1px solid var(--border-default)',
+                      border: '1px solid var(--border-strong)',
                       color: 'var(--text-primary)',
                     }}
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((s) => !s)}
-                    className="absolute inset-y-0 end-0 flex items-center px-3 cursor-pointer"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition hover:opacity-80 cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+                <p className="mt-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {t('modals.addLine.passwordHelpPortal', { portal: portalAppName })}
+                </p>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold">
+                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
                   {t('modals.addLine.nickname')}
                 </label>
                 <input
@@ -723,7 +724,7 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
                   value={nickname}
                   onChange={(e) => setNickname(e.target.value)}
                   placeholder={t('modals.addLine.nicknamePlaceholder')}
-                  className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none"
+                  className="w-full rounded-xl px-4 py-2 text-sm outline-none"
                   style={{
                     backgroundColor: 'var(--bg-input)',
                     border: '1px solid var(--border-default)',
@@ -745,31 +746,34 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2">
+              <div
+                className="flex items-center justify-between pt-4"
+                style={{ borderTop: '1px solid var(--border-default)' }}
+              >
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => setStep(allowedLineTypes.length === 1 ? 1 : 2)}
-                  className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold cursor-pointer"
+                  className="rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer"
                   style={{
                     backgroundColor: 'var(--bg-raised)',
+                    color: 'var(--text-primary)',
                     border: '1px solid var(--border-default)',
                   }}
                 >
-                  <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
                   {t('modals.addLine.back')}
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="inline-flex items-center gap-2 rounded-xl px-5 py-2 text-xs font-bold transition disabled:opacity-60 cursor-pointer"
+                  className="inline-flex min-w-[132px] items-center justify-center gap-2 rounded-xl px-6 py-2.5 text-xs font-bold transition disabled:opacity-60 cursor-pointer"
                   style={{
                     backgroundColor: 'var(--brand-primary)',
                     color: 'var(--brand-primary-fg)',
                   }}
                 >
                   {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {submitting ? t('modals.addLine.verifying') : t('modals.addLine.submit')}
+                  {submitting ? t('modals.addLine.verifying') : t('modals.addLine.signInBtn')}
                 </button>
               </div>
             </form>
