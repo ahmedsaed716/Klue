@@ -17,6 +17,8 @@ import {
   Wifi,
 } from 'lucide-react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -41,7 +43,8 @@ interface LineDetailPageProps {
   onReload: () => Promise<void>;
 }
 
-type UsageViewTab = 'cycle' | 'hourly' | 'cycles' | 'months';
+type UsageViewTab = 'cycle' | 'cycles' | 'months';
+type CycleGranularity = 'days' | 'hours';
 
 function formatSpeedKbps(kbps: number | null | undefined): string {
   if (!kbps || kbps <= 0) return '—';
@@ -114,10 +117,11 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const { lang, setActiveCarrier } = useTheme();
+  const { lang, clock, setActiveCarrier } = useTheme();
   const { canManage } = useAuth();
 
   const [usageTab, setUsageTab] = useState<UsageViewTab>('cycle');
+  const [granularity, setGranularity] = useState<CycleGranularity>('hours');
   const [selectedBundleKey, setSelectedBundleKey] = useState<string>('');
   const [addOpen, setAddOpen] = useState(false);
   const [editingLine, setEditingLine] = useState<NormalizedLine | null>(null);
@@ -176,7 +180,7 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
     };
   }, [line?.subscribedAt, line?.renewsAt]);
 
-  // Usage metrics (PER DAY, PER HOUR, AT THIS RATE) with cycle-estimate fallback like Klue
+  // Usage metrics (TODAY, PER DAY, PER HOUR, AT THIS RATE) + Dual-Stacked Graphs matching Klue
   const usageMetrics = useMemo(() => {
     if (!line || !activeBundle) return null;
     const hist = line.usageHistory[activeBundle.key];
@@ -184,6 +188,28 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
     const hourlyPoints = hist?.hourly ?? [];
     const cyclePoints = hist?.cycles ?? [];
     const monthlyPoints = hist?.monthly ?? [];
+    const samples = hist?.samples ?? [];
+
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayDaily = dailyPoints.find((d) => d.date === todayKey)?.used ?? null;
+    let todayUsed: number | null = todayDaily;
+    if (todayUsed === null) {
+      const todaySamples = samples.filter((s) => s.at.slice(0, 10) === todayKey);
+      if (todaySamples.length >= 2) {
+        let sum = 0;
+        for (let i = 1; i < todaySamples.length; i++) {
+          const diff = todaySamples[i - 1].remaining - todaySamples[i].remaining;
+          if (diff > 0) sum += diff;
+        }
+        todayUsed = Math.round(sum * 100) / 100;
+      } else if (hourlyPoints.some((h) => h.date === todayKey && h.used > 0)) {
+        todayUsed = Math.round(
+          hourlyPoints
+            .filter((h) => h.date === todayKey)
+            .reduce((s, h) => s + h.used, 0) * 100,
+        ) / 100;
+      }
+    }
 
     let perDay = hist?.avgPerDay ?? null;
     let overDays = dailyPoints.length > 0 ? dailyPoints.length : cycleStats?.elapsedDays ?? 0;
@@ -202,24 +228,91 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       Boolean(runsOutAt && line.renewsAt) &&
       Date.parse(runsOutAt!) < Date.parse(line.renewsAt!);
 
-    const chartData =
-      usageTab === 'cycle'
-        ? dailyPoints.map((p) => ({ label: p.date.slice(5), value: p.used }))
-        : usageTab === 'hourly'
-          ? hourlyPoints.map((p) => ({ label: `${p.date.slice(5)} ${p.label}`, value: p.used }))
-          : usageTab === 'cycles'
-            ? cyclePoints.map((p) => ({ label: p.label, value: p.used }))
-            : monthlyPoints.map((p) => ({ label: p.month, value: p.used }));
+    // Format refresh samples for top "WHAT WAS LEFT" AreaChart (with dots at each refresh)
+    const fmtSampleLabel = (iso: string) => {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso.slice(11, 16);
+      if (granularity === 'days') {
+        return d.toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+          day: 'numeric',
+          month: 'short',
+        });
+      }
+      return d.toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: clock === '12h',
+      });
+    };
+
+    const cutoffMs =
+      granularity === 'hours' ? Date.now() - 48 * 3_600_000 : Date.now() - 35 * 86_400_000;
+    const filteredSamples = samples.filter((s) => Date.parse(s.at) >= cutoffMs);
+    const activeSamples = (filteredSamples.length >= 2 ? filteredSamples : samples).map((s) => ({
+      at: s.at,
+      label: fmtSampleLabel(s.at),
+      remaining: Math.round(s.remaining * 100) / 100,
+    }));
+
+    // Build bottom "USED PER HOUR" (trimmed to active range so bars look sharp like Klue) or "USED PER DAY"
+    let usedHourlySeries: Array<{ label: string; value: number }> = [];
+    if (hourlyPoints.length > 0) {
+      const firstNonZero = hourlyPoints.findIndex((p) => p.used > 0);
+      const lastNonZero = [...hourlyPoints].reverse().findIndex((p) => p.used > 0);
+      if (firstNonZero !== -1 && lastNonZero !== -1) {
+        const endIdx = hourlyPoints.length - lastNonZero;
+        const startIdx = Math.max(0, firstNonZero - 1);
+        const slice = hourlyPoints.slice(startIdx, Math.min(hourlyPoints.length, endIdx + 1));
+        usedHourlySeries = slice.map((p) => ({
+          label: p.label,
+          value: Math.round(p.used * 100) / 100,
+        }));
+      }
+    }
+    // If no hourly bucket exists yet but we have >= 2 refresh samples, derive per-hour buckets from samples
+    if (usedHourlySeries.length === 0 && activeSamples.length >= 2) {
+      const bucketMap = new Map<string, number>();
+      for (let i = 1; i < activeSamples.length; i++) {
+        const prev = activeSamples[i - 1];
+        const curr = activeSamples[i];
+        const delta = Math.max(0, prev.remaining - curr.remaining);
+        const d = new Date(curr.at);
+        const hrLabel = `${String(d.getHours()).padStart(2, '0')}:00`;
+        bucketMap.set(hrLabel, Math.round(((bucketMap.get(hrLabel) ?? 0) + delta) * 100) / 100);
+      }
+      usedHourlySeries = Array.from(bucketMap.entries()).map(([label, value]) => ({
+        label,
+        value,
+      }));
+    }
+
+    const usedDailySeries = dailyPoints.map((p) => ({
+      label: p.date.slice(5),
+      value: Math.round(p.used * 100) / 100,
+    }));
+
+    const cycleBars =
+      usageTab === 'cycles'
+        ? cyclePoints.map((p) => ({ label: p.label, value: p.used }))
+        : monthlyPoints.map((p) => ({ label: p.month, value: p.used }));
+
+    const hasThisCycleGraph =
+      activeSamples.length >= 2 ||
+      (granularity === 'hours' ? usedHourlySeries.length >= 1 : usedDailySeries.length >= 2);
 
     return {
+      todayUsed,
       perDay,
       perHour,
       overDays,
       runsOutAt,
       runsOutBeforeRenewal,
-      chartData,
+      activeSamples,
+      usedBars: granularity === 'hours' ? usedHourlySeries : usedDailySeries,
+      cycleBars,
+      hasThisCycleGraph,
     };
-  }, [line, activeBundle, cycleStats, usageTab]);
+  }, [line, activeBundle, cycleStats, usageTab, granularity, lang, clock]);
 
   if (!line) {
     return (
@@ -901,9 +994,9 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
         </div>
       </section>
 
-      {/* Usage Card (This cycle | Hourly | Months + 3-col Rate Metrics) */}
+      {/* Usage Card matching Klue: Header + 4-Col Metrics + Dual-Stacked Graph */}
       <section
-        className="space-y-4 rounded-2xl p-6"
+        className="space-y-5 rounded-2xl p-6"
         style={{
           backgroundColor: 'var(--bg-card)',
           border: '1px solid var(--border-default)',
@@ -920,85 +1013,96 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
             </span>
           </div>
 
-          <div
-            className="inline-flex rounded-lg p-0.5"
-            style={{
-              backgroundColor: 'var(--bg-raised)',
-              border: '1px solid var(--border-default)',
-            }}
-          >
-            {(
-              [
-                ['cycle', t('lineDetail.thisCycle')],
-                ['hourly', t('analytics.hourlyView')],
-                ['cycles', t('lineDetail.cycles')],
-                ['months', t('lineDetail.months')],
-              ] as const
-            ).map(([key, label]) => {
-              const active = usageTab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setUsageTab(key)}
-                  className="rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer"
-                  style={{
-                    backgroundColor: active ? 'var(--brand-primary)' : 'transparent',
-                    color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
-                  }}
-                >
-                  {label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Group 1: This cycle | Cycles | Months */}
+            <div
+              className="inline-flex rounded-lg p-0.5"
+              style={{
+                backgroundColor: 'var(--bg-raised)',
+                border: '1px solid var(--border-default)',
+              }}
+            >
+              {(
+                [
+                  ['cycle', t('lineDetail.thisCycle')],
+                  ['cycles', t('lineDetail.cycles')],
+                  ['months', t('lineDetail.months')],
+                ] as const
+              ).map(([key, label]) => {
+                const active = usageTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setUsageTab(key)}
+                    className="rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer"
+                    style={{
+                      backgroundColor: active ? 'var(--brand-primary)' : 'transparent',
+                      color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Group 2 (when This cycle active): Days | Hours */}
+            {usageTab === 'cycle' && (
+              <div
+                className="inline-flex rounded-lg p-0.5"
+                style={{
+                  backgroundColor: 'var(--bg-raised)',
+                  border: '1px solid var(--border-default)',
+                }}
+              >
+                {(
+                  [
+                    ['days', t('alertsEditor.days')],
+                    ['hours', t('alertsEditor.hours')],
+                  ] as const
+                ).map(([key, label]) => {
+                  const active = granularity === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setGranularity(key)}
+                      className="rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer"
+                      style={{
+                        backgroundColor: active ? 'var(--brand-primary)' : 'transparent',
+                        color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
-        {usageMetrics && usageMetrics.chartData.length >= 2 ? (
-          <div className="h-56 w-full" dir="ltr">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={usageMetrics.chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
-                <YAxis tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: 'var(--bg-card)',
-                    borderColor: 'var(--border-default)',
-                    borderRadius: '10px',
-                    color: 'var(--text-primary)',
-                    fontSize: '12px',
-                  }}
-                  formatter={(v: number) => [`${formatNumber(v)} ${unitLabel}`, t('card.used')]}
-                />
-                <Bar dataKey="value" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        ) : (
-          <div
-            className="flex items-start gap-3 rounded-xl px-4 py-3.5 text-xs"
-            style={{
-              backgroundColor: 'var(--bg-raised)',
-              border: '1px solid var(--border-default)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
-            <div>
-              <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {t('lineDetail.notEnoughGraphTitle')}
-              </div>
-              <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                {t('lineDetail.notEnoughGraphBody')}
-              </p>
-            </div>
-          </div>
-        )}
-
-        {/* 3-Column Rate Row (PER DAY | PER HOUR | AT THIS RATE) */}
+        {/* 4-Column Rate Row ABOVE Graph (TODAY | PER DAY | PER HOUR | AT THIS RATE) */}
         {usageMetrics && (
-          <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <div>
+              <div
+                className="text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {t('lineDetail.todayLabel')}
+              </div>
+              <div className="mt-1 text-xl font-extrabold tabular-nums">
+                {usageMetrics.todayUsed !== null
+                  ? `${formatNumber(usageMetrics.todayUsed)} ${unitLabel}`
+                  : '—'}
+              </div>
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {t('lineDetail.soFar')}
+              </div>
+            </div>
+
             <div>
               <div
                 className="text-[11px] font-bold uppercase tracking-wider"
@@ -1057,6 +1161,191 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
                 {usageMetrics.runsOutAt ? formatCountdown(usageMetrics.runsOutAt, t) : '—'}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Dual-Stacked Graph (This cycle) or Period Bar Chart (Cycles / Months) */}
+        {usageTab === 'cycle' ? (
+          usageMetrics && usageMetrics.hasThisCycleGraph ? (
+            <div className="space-y-4">
+              {/* Top Chart: WHAT WAS LEFT · UNIT (Area + dots at each refresh) */}
+              {usageMetrics.activeSamples.length >= 2 && (
+                <div className="space-y-1.5">
+                  <div
+                    className="text-[10px] font-bold uppercase tracking-wider"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {t('lineDetail.whatWasLeft', { unit: unitLabel })}
+                  </div>
+                  <div className="h-44 w-full" dir="ltr">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart data={usageMetrics.activeSamples}>
+                        <defs>
+                          <linearGradient id="klueLeftGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="var(--chart-primary)" stopOpacity={0.32} />
+                            <stop offset="100%" stopColor="var(--chart-primary)" stopOpacity={0.02} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          vertical={false}
+                          stroke="var(--chart-grid)"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          domain={['auto', 'auto']}
+                          tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={42}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: 'var(--bg-card)',
+                            borderColor: 'var(--border-default)',
+                            borderRadius: '10px',
+                            color: 'var(--text-primary)',
+                            fontSize: '12px',
+                          }}
+                          formatter={(v: number) => [
+                            `${formatNumber(v, 2)} ${unitLabel}`,
+                            t('card.remaining'),
+                          ]}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="remaining"
+                          stroke="var(--chart-primary)"
+                          strokeWidth={2}
+                          fill="url(#klueLeftGrad)"
+                          dot={{ r: 3.5, fill: 'var(--chart-primary)', strokeWidth: 0 }}
+                          activeDot={{ r: 5 }}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
+
+              {/* Bottom Chart: USED PER HOUR / USED PER DAY · UNIT */}
+              {usageMetrics.usedBars.length >= 1 && (
+                <div className="space-y-1.5">
+                  <div
+                    className="text-[10px] font-bold uppercase tracking-wider"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {granularity === 'hours'
+                      ? t('lineDetail.usedPerHour', { unit: unitLabel })
+                      : t('lineDetail.usedPerDay', { unit: unitLabel })}
+                  </div>
+                  <div className="h-32 w-full" dir="ltr">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={usageMetrics.usedBars} barSize={16}>
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          vertical={false}
+                          stroke="var(--chart-grid)"
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 10, fill: 'var(--text-muted)' }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={42}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: 'var(--bg-card)',
+                            borderColor: 'var(--border-default)',
+                            borderRadius: '10px',
+                            color: 'var(--text-primary)',
+                            fontSize: '12px',
+                          }}
+                          formatter={(v: number) => [
+                            `${formatNumber(v, 2)} ${unitLabel}`,
+                            t('card.used'),
+                          ]}
+                        />
+                        <Bar dataKey="value" fill="var(--chart-primary)" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                {t('lineDetail.graphCaption')}
+              </p>
+            </div>
+          ) : (
+            <div
+              className="flex items-start gap-3 rounded-xl px-4 py-3.5 text-xs"
+              style={{
+                backgroundColor: 'var(--bg-raised)',
+                border: '1px solid var(--border-default)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+              <div>
+                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {t('lineDetail.notEnoughGraphTitle')}
+                </div>
+                <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                  {t('lineDetail.notEnoughGraphBody')}
+                </p>
+              </div>
+            </div>
+          )
+        ) : usageMetrics && usageMetrics.cycleBars.length >= 1 ? (
+          <div className="h-56 w-full" dir="ltr">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={usageMetrics.cycleBars}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
+                <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
+                <YAxis tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-default)',
+                    borderRadius: '10px',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                  }}
+                  formatter={(v: number) => [`${formatNumber(v)} ${unitLabel}`, t('card.used')]}
+                />
+                <Bar dataKey="value" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div
+            className="flex items-start gap-3 rounded-xl px-4 py-3.5 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-raised)',
+              border: '1px solid var(--border-default)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+            <div>
+              <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {t('lineDetail.notEnoughGraphTitle')}
+              </div>
+              <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {t('lineDetail.notEnoughGraphBody')}
+              </p>
             </div>
           </div>
         )}
