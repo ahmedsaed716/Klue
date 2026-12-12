@@ -471,24 +471,63 @@ export function parseWeAssociatedLines(v: any): WeAssociatedLine[] {
   return out;
 }
 
+/** Depth-first, case-insensitive key lookup (port of klue-core `json::find_key`). */
+function findKeyDeep(v: unknown, key: string, depth = 0): string | null {
+  if (depth > 6 || v === null || typeof v !== 'object') return null;
+  if (Array.isArray(v)) {
+    for (const item of v) {
+      const hit = findKeyDeep(item, key, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const obj = v as Record<string, unknown>;
+  const lower = key.toLowerCase();
+  for (const [k, val] of Object.entries(obj)) {
+    if (k.toLowerCase() === lower) {
+      const t = jsonText(val);
+      if (t) return t;
+    }
+  }
+  for (const val of Object.values(obj)) {
+    const hit = findKeyDeep(val, key, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** First non-empty string under any of `keys` (earlier keys win), like klue-core `find_text`. */
+function findTextDeep(v: unknown, keys: string[]): string | null {
+  for (const k of keys) {
+    const hit = findKeyDeep(v, k);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Same candidate order as klue-core `we::owner_name`: customer.custName/customerName/name,
+ * then first/middle/last name anywhere, then any custName/customerName/acctName/
+ * accountName/subscriberName/userName anywhere in the sign-in body.
+ */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function findOwnerName(body: any, number: string): string | null {
-  const c = body?.customer;
-  const sub = body?.subscriber;
-  const first = jsonText(sub?.firstName) ?? jsonText(c?.firstName);
-  const middle = jsonText(sub?.middleName) ?? jsonText(c?.middleName);
-  const last = jsonText(sub?.lastName) ?? jsonText(c?.lastName);
+export function findOwnerName(body: any, number: string): string | null {
+  const first = findTextDeep(body, ['firstName']);
+  const middle = findTextDeep(body, ['middleName']);
+  const last = findTextDeep(body, ['lastName']);
   const joined = first ? [first, middle, last].filter(Boolean).join(' ') : null;
 
   const candidates = [
-    jsonText(c?.custName),
-    jsonText(c?.customerName),
-    jsonText(c?.name),
+    findTextDeep(body?.customer, ['custName', 'customerName', 'name']),
     joined,
-    jsonText(body?.custName),
-    jsonText(body?.customerName),
-    jsonText(body?.account?.acctName),
-    jsonText(sub?.subscriberName),
+    findTextDeep(body, [
+      'custName',
+      'customerName',
+      'acctName',
+      'accountName',
+      'subscriberName',
+      'userName',
+    ]),
   ];
 
   const numDigits = onlyDigits(number);

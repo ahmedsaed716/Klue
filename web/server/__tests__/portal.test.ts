@@ -19,6 +19,7 @@ import {
 import { createApp } from '../app.js';
 import {
   buildWeUsage,
+  findOwnerName,
   parseWeAssociatedLines,
   parseWeMainOffering,
   parseWeRenewalPrice,
@@ -560,6 +561,28 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
     assert.equal(weUsage.bundles.length, 3);
     assert.equal(weUsage.package_name, 'Super 3 speed (250 GB)');
     assert.equal(parseWeAssociatedLines(readFixture('we_lines.json')).length, 3);
+
+    // WE owner name: deep case-insensitive lookup like klue-core `we::owner_name`
+    assert.equal(
+      findOwnerName({ customer: { custName: 'MOSTAFA HASSAN ALI' } }, '0223584417'),
+      'Mostafa Hassan Ali',
+    );
+    assert.equal(
+      findOwnerName({ subscriber: { firstName: 'Mostafa', lastName: 'Ali' } }, '0223584417'),
+      'Mostafa Ali',
+    );
+    assert.equal(
+      findOwnerName(
+        {
+          token: 't',
+          account: { acctId: '1', acctName: '0237612622' },
+          subscriber: { subscriberId: 2, serviceInfo: { CustomerName: 'الجمعيه التعاونيه الزراعيه' } },
+        },
+        '0237612622',
+      ),
+      'الجمعيه التعاونيه الزراعيه',
+    );
+    assert.equal(findOwnerName({ account: { acctName: '0223584417' } }, '0223584417'), null);
 
     // Vodafone fixture
     const vfUsage = parseVodafoneUsage(readFixture('vf_usage.json'), 'Mostafa', null, null);
