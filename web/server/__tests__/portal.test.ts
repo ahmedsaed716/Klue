@@ -29,6 +29,7 @@ import {
   parseVodafoneUsage,
 } from '../engine/carriers/vodafone.js';
 import { parseOrangeDate, parseOrangeDslUsage } from '../engine/carriers/orange.js';
+import { WeCaptchaOnnxSolver } from '../engine/captchaModel.js';
 
 function generateSelfSignedCert(): { certPem: string; keyPem: string; fingerprint: string } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'klue-test-cert-'));
@@ -721,6 +722,288 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
     } finally {
       instance.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('solves real Klue WE captcha fixtures with the embedded ONNX AI model', async () => {
+    const captchaDir = path.resolve(process.cwd(), '../crates/klue-core/tests/captchas');
+    assert.ok(fs.existsSync(captchaDir), 'Expected crates/klue-core/tests/captchas fixtures');
+
+    const solver = new WeCaptchaOnnxSolver();
+    assert.equal(solver.isAvailable(), true);
+
+    const files = fs
+      .readdirSync(captchaDir)
+      .filter((f) => f.endsWith('.jpg'))
+      .slice(0, 10);
+    assert.ok(files.length >= 5);
+
+    let solvedCorrectly = 0;
+    let confidentWrong = 0;
+    for (const file of files) {
+      const expected = path.basename(file, '.jpg');
+      const bytes = fs.readFileSync(path.join(captchaDir, file));
+      const answer = await solver.solve(bytes);
+      if (answer !== null) {
+        if (answer === expected) {
+          solvedCorrectly++;
+        } else {
+          confidentWrong++;
+        }
+      }
+    }
+    assert.equal(confidentWrong, 0, 'Confident ONNX answers should not misclassify');
+    assert.ok(
+      solvedCorrectly >= Math.floor(files.length * 0.7),
+      `Expected >=70% solved, got ${solvedCorrectly}/${files.length}`,
+    );
+  });
+
+  it('supports hourly stats, multi-threshold alerts, HMAC webhooks, groups, and JSON backup roundtrip', async () => {
+    const webhookHits: Array<{ signature: string | undefined; rawBody: string; json: Record<string, unknown> }> = [];
+    const webhookServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        webhookHits.push({
+          signature: typeof req.headers['x-klue-signature'] === 'string'
+            ? req.headers['x-klue-signature']
+            : undefined,
+          rawBody,
+          json: JSON.parse(rawBody) as Record<string, unknown>,
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    });
+    await new Promise<void>((resolve) => webhookServer.listen(0, '127.0.0.1', resolve));
+    const webhookPort = (webhookServer.address() as { port: number }).port;
+    const webhookUrl = `http://127.0.0.1:${webhookPort}/hook`;
+    const webhookSecret = 'super-secret-hmac-key';
+
+    let fetchCount = 0;
+    const config: PortalConfig = {
+      port: 0,
+      nodeEnv: 'test',
+      sqlitePath: ':memory:',
+      engineMode: 'native',
+      authMode: 'standalone',
+      jwtSecret: 'native-parity-jwt-secret',
+      jwtExpiresIn: '1h',
+      masterEncryptionKey: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      adminEmail: 'admin@klue.local',
+      adminPassword: 'native-password',
+      adminName: 'Native Admin',
+      klueServerUrl: null,
+      klueServerKey: null,
+      klueDeviceId: 'native',
+      klueDeviceName: 'Native',
+      defaultBrand: 'odoo',
+    };
+
+    const instance = createApp(config, {
+      enableScheduler: false,
+      carrierFetcher: async () => {
+        fetchCount++;
+        // First add: 100 GB remaining; second refresh: 18 GB remaining (triggers 20% alert!)
+        const rem = fetchCount === 1 ? 100 : 18;
+        return {
+          owner_name: 'Ahmed',
+          package_name: 'Super 140',
+          balance_egp: 90,
+          renewal_egp: 360,
+          subscribed_at: new Date(Date.now() - 86_400_000 * 5).toISOString(),
+          renews_at: new Date(Date.now() + 86_400_000 * 20).toISOString(),
+          fetched_at: new Date().toISOString(),
+          info: { payment: 'prepaid', status: 'Active' },
+          bundles: [
+            {
+              key: 'home-internet',
+              kind: 'data',
+              name: 'Home internet',
+              unit: 'gb',
+              total: 100,
+              remaining: rem,
+              state: 'active',
+            },
+          ],
+        };
+      },
+    });
+
+    const server = http.createServer(instance.app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const loginRes = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'admin@klue.local', password: 'native-password' }),
+      });
+      const { token } = (await loginRes.json()) as { token: string };
+      const authHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+      // 1. Add line
+      const addRes = await fetch(`${base}/api/telecom/lines`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          carrier: 'we',
+          lineType: 'landline',
+          number: '0223589999',
+          password: 'carrier-password',
+          nickname: 'Branch 1',
+        }),
+      });
+      assert.equal(addRes.status, 201);
+      const { id: lineId } = (await addRes.json()) as { id: string };
+
+      // 2. Configure multi-threshold alerts on the line
+      const patchRes = await fetch(`${base}/api/telecom/lines/${encodeURIComponent(lineId)}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({
+          alerts: {
+            bundles: {
+              'home-internet': {
+                enabled: true,
+                value: 20,
+                mode: 'percent',
+                more: [{ value: 10, mode: 'amount' }],
+              },
+            },
+            renewal: { enabled: true, value: 3, unit: 'days' },
+            renewal_day: true,
+          },
+        }),
+      });
+      assert.equal(patchRes.status, 200);
+
+      // 3. Configure HMAC-signed JSON webhook + encrypted secrets
+      const whId = 'wh-ops-1';
+      const chRes = await fetch(`${base}/api/telecom/channels`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({
+          webhooks: [
+            {
+              id: whId,
+              name: 'Ops Webhook',
+              kind: 'json',
+              lines: null,
+              alerts: { quota: true, renewal: true },
+              dailyReport: true,
+            },
+          ],
+        }),
+      });
+      assert.equal(chRes.status, 200);
+
+      const urlRes = await fetch(`${base}/api/telecom/channels/secret`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ name: `webhook.${whId}.url`, value: webhookUrl }),
+      });
+      assert.equal(urlRes.status, 200);
+      const signRes = await fetch(`${base}/api/telecom/channels/secret`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ name: `webhook.${whId}.signing`, value: webhookSecret }),
+      });
+      assert.equal(signRes.status, 200);
+
+      // Verify secret stored encrypted in SQLite and never leaked in GET /api/telecom/channels
+      const rawSecretRow = instance.db.sqlite
+        .prepare('SELECT value, encrypted FROM settings WHERE key = ?')
+        .get(`secret:webhook.${whId}.url`) as { value: string; encrypted: number };
+      assert.equal(rawSecretRow.encrypted, 1);
+      assert.ok(isEncryptedPayload(rawSecretRow.value));
+      assert.notEqual(rawSecretRow.value, webhookUrl);
+
+      const getCh = await fetch(`${base}/api/telecom/channels`, { headers: authHeaders });
+      const chJson = (await getCh.json()) as { secretsSet: string[]; captchaModelLoaded: boolean };
+      assert.ok(chJson.secretsSet.includes(`webhook.${whId}.url`));
+      assert.ok(chJson.secretsSet.includes(`webhook.${whId}.signing`));
+      assert.equal(chJson.captchaModelLoaded, true);
+      assert.ok(!JSON.stringify(chJson).includes(webhookUrl));
+
+      // 4. Send test webhook & verify HMAC-SHA256 signature
+      const testRes = await fetch(`${base}/api/telecom/channels/test`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ kind: 'webhook', webhookId: whId }),
+      });
+      assert.equal(testRes.status, 200);
+      assert.equal(webhookHits.length, 1);
+      const expectedTestSig =
+        'sha256=' + crypto.createHmac('sha256', webhookSecret).update(webhookHits[0].rawBody).digest('hex');
+      assert.equal(webhookHits[0].signature, expectedTestSig);
+      assert.equal(webhookHits[0].json.event, 'test');
+
+      // 5. Refresh line (100 -> 18 GB) -> records hourly usage + fires low-quota alert to webhook
+      await instance.nativeEngine!.refreshLine(lineId);
+      const deadline = Date.now() + 1500;
+      while (webhookHits.length < 2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(webhookHits.length, 2);
+      assert.equal(webhookHits[1].json.event, 'quota_low');
+
+      const linesAfter = (await (await fetch(`${base}/api/telecom/lines`, { headers: authHeaders })).json()) as {
+        lines: Array<{
+          usageHistory: Record<
+            string,
+            { daily: Array<{ used: number }>; hourly: Array<{ used: number }> }
+          >;
+        }>;
+      };
+      const hist = linesAfter.lines[0].usageHistory['home-internet'];
+      assert.equal(hist.daily[0].used, 82);
+      assert.ok(hist.hourly.length >= 1, 'Expected hourly usage bucket to be populated');
+      assert.equal(hist.hourly.reduce((s, p) => s + p.used, 0), 82);
+
+      // 6. Custom Home Groups / Tabs CRUD
+      const createGroupRes = await fetch(`${base}/api/telecom/groups`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ name: 'Cairo Branches', lineIds: [lineId] }),
+      });
+      assert.equal(createGroupRes.status, 201);
+      const { group } = (await createGroupRes.json()) as { group: { id: string; name: string } };
+      assert.equal(group.name, 'Cairo Branches');
+
+      // 7. JSON Backup Export & Import Roundtrip
+      const exportRes = await fetch(`${base}/api/telecom/export`, { headers: authHeaders });
+      assert.equal(exportRes.status, 200);
+      const backupPayload = (await exportRes.json()) as {
+        version: number;
+        lines: unknown[];
+        groups: unknown[];
+      };
+      assert.equal(backupPayload.version, 1);
+      assert.equal(backupPayload.lines.length, 1);
+      assert.equal(backupPayload.groups.length, 1);
+
+      const importRes = await fetch(`${base}/api/telecom/import`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(backupPayload),
+      });
+      assert.equal(importRes.status, 200);
+      const importSummary = (await importRes.json()) as {
+        ok: boolean;
+        mergedLines: number;
+        importedGroups: number;
+      };
+      assert.equal(importSummary.ok, true);
+      assert.equal(importSummary.mergedLines, 1);
+    } finally {
+      instance.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => webhookServer.close(() => resolve()));
     }
   });
 });

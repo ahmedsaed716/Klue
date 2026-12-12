@@ -949,5 +949,223 @@ export function createTelecomRouter(
     },
   );
 
+  // ── POST /api/telecom/lines/discover (Linked sibling lines on WE / Orange) ──
+  router.post(
+    '/lines/discover',
+    requireAuth(),
+    requirePermission('telecom_manage'),
+    async (req, res) => {
+      if (!isNative || !nativeEngine) {
+        res.json({ discovered: [] });
+        return;
+      }
+      const { carrier, lineType, number, password } = req.body ?? {};
+      if (!carrier || !lineType || !number || !password) {
+        res.status(400).json({ error: 'carrier, lineType, number, and password are required' });
+        return;
+      }
+      try {
+        const discovered = await nativeEngine.discoverOtherLines({
+          carrier,
+          lineType,
+          number: String(number),
+          password: String(password),
+        });
+        res.json({ discovered });
+      } catch (err) {
+        handleError(res, err);
+      }
+    },
+  );
+
+  // ── Notification Channels (Telegram, Email SMTP, Webhooks) ──────────────────
+  router.get(
+    '/channels',
+    requireAuth(),
+    requirePermission('telecom_view'),
+    (_req, res) => {
+      if (!isNative || !nativeEngine) {
+        res.status(400).json({ error: 'Channels API requires native engine mode' });
+        return;
+      }
+      res.json(nativeEngine.channels.getConfigResponse());
+    },
+  );
+
+  router.put(
+    '/channels',
+    requireAuth(),
+    requirePermission('telecom_manage'),
+    (req, res) => {
+      if (!isNative || !nativeEngine) {
+        res.status(400).json({ error: 'Channels API requires native engine mode' });
+        return;
+      }
+      const current = nativeEngine.channels.getState();
+      const next = {
+        telegram: req.body?.telegram
+          ? {
+              bot: current.telegram.bot,
+              chats: Array.isArray(req.body.telegram.chats)
+                ? req.body.telegram.chats
+                : current.telegram.chats,
+            }
+          : current.telegram,
+        email: req.body?.email ? { ...current.email, ...req.body.email } : current.email,
+        webhooks: Array.isArray(req.body?.webhooks) ? req.body.webhooks : current.webhooks,
+      };
+      nativeEngine.channels.saveState(next);
+      res.json(nativeEngine.channels.getConfigResponse());
+    },
+  );
+
+  router.put(
+    '/channels/secret',
+    requireAuth(),
+    requirePermission('telecom_manage'),
+    async (req, res) => {
+      if (!isNative || !nativeEngine) {
+        res.status(400).json({ error: 'Channels API requires native engine mode' });
+        return;
+      }
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+      const value = typeof req.body?.value === 'string' ? req.body.value : null;
+      if (!name) {
+        res.status(400).json({ error: 'Secret name is required' });
+        return;
+      }
+      try {
+        const updated = await nativeEngine.channels.setSecret(name, value);
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Failed to save channel secret',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/channels/telegram/link',
+    requireAuth(),
+    requirePermission('telecom_manage'),
+    (_req, res) => {
+      if (!isNative || !nativeEngine) {
+        res.status(400).json({ error: 'Channels API requires native engine mode' });
+        return;
+      }
+      try {
+        res.json(nativeEngine.channels.createTelegramLink());
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Could not create Telegram link',
+        });
+      }
+    },
+  );
+
+  router.post(
+    '/channels/test',
+    requireAuth(),
+    requirePermission('telecom_manage'),
+    async (req, res) => {
+      if (!isNative || !nativeEngine) {
+        res.status(400).json({ error: 'Channels API requires native engine mode' });
+        return;
+      }
+      const kind = req.body?.kind;
+      try {
+        if (kind === 'telegram') {
+          await nativeEngine.channels.testTelegramChat(Number(req.body?.chatId));
+        } else if (kind === 'email') {
+          await nativeEngine.channels.testEmailDestination(String(req.body?.destinationId));
+        } else if (kind === 'webhook') {
+          await nativeEngine.channels.testWebhook(String(req.body?.webhookId));
+        } else {
+          res.status(400).json({ error: 'Invalid test channel kind' });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(400).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Test send failed',
+        });
+      }
+    },
+  );
+
+  // ── Custom Home Groups / Tabs ───────────────────────────────────────────────
+  router.get('/groups', requireAuth(), requirePermission('telecom_view'), (_req, res) => {
+    res.json({ groups: isNative && nativeEngine ? nativeEngine.listGroups() : [] });
+  });
+
+  router.post('/groups', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Groups require native engine mode' });
+      return;
+    }
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const lineIds = Array.isArray(req.body?.lineIds) ? (req.body.lineIds as string[]) : [];
+    if (!name) {
+      res.status(400).json({ error: 'Group name is required' });
+      return;
+    }
+    res.status(201).json({ group: nativeEngine.createGroup(name, lineIds) });
+  });
+
+  router.patch('/groups/:id', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Groups require native engine mode' });
+      return;
+    }
+    const updated = nativeEngine.updateGroup(String(req.params.id), {
+      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+      lineIds: Array.isArray(req.body?.lineIds) ? (req.body.lineIds as string[]) : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Group not found' });
+      return;
+    }
+    res.json({ group: updated });
+  });
+
+  router.delete('/groups/:id', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Groups require native engine mode' });
+      return;
+    }
+    const deleted = nativeEngine.deleteGroup(String(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: 'Group not found' });
+      return;
+    }
+    res.status(204).end();
+  });
+
+  // ── JSON Backup Export / Import ─────────────────────────────────────────────
+  router.get('/export', requireAuth(), requirePermission('telecom_manage'), (_req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Backup export requires native engine mode' });
+      return;
+    }
+    const backup = nativeEngine.exportBackup();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="klue-backup-${new Date().toISOString().slice(0, 10)}.json"`,
+    );
+    res.send(JSON.stringify(backup, null, 2));
+  });
+
+  router.post('/import', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Backup import requires native engine mode' });
+      return;
+    }
+    const result = nativeEngine.importBackup(req.body ?? {});
+    res.json({ ok: true, ...result });
+  });
+
   return router;
 }

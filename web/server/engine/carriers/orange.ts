@@ -1014,3 +1014,26 @@ export async function fetchOrangeLine(
   }
   throw new CarrierFetchError('unexpected', 'Orange fetch failed');
 }
+
+/**
+ * Discovers the sibling line (Mobile <-> Home Internet) on the same My Orange account,
+ * reusing the kept access token.
+ */
+export async function discoverOrangeOtherLines(
+  excludeLine: LineType,
+  signInNumber: string,
+  password: string,
+  ctx: CarrierFetchContext,
+): Promise<Array<{ lineType: LineType; number: string; usage: RawKlueUsage }>> {
+  const other: LineType = excludeLine === 'mobile' ? 'landline' : 'mobile';
+  try {
+    const usage = await fetchOrangeLine(other, signInNumber, password, ctx);
+    if (other === 'mobile' && !usage.package_name && usage.bundles.length === 0) {
+      return [];
+    }
+    const number = usage.info?.number ?? normalizeEgyptianNumber(signInNumber, 'mobile');
+    return [{ lineType: other, number, usage }];
+  } catch {
+    return [];
+  }
+}

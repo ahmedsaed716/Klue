@@ -4,7 +4,12 @@ import { CarrierFetchError } from '../http.js';
 
 export interface CarrierFetchContext {
   /**
-   * Asks the portal user interactively for a WE captcha image code.
+   * Automatic offline ONNX solver for WE captchas; declines (returns null) when unsure
+   * so WE can be rerolled up to 8 times before prompting a human.
+   */
+  solveCaptcha?: (imageBytes: Buffer) => Promise<string | null>;
+  /**
+   * Asks the portal user (and Telegram chats) interactively for a WE captcha image code.
    * Returns null if no user solved it in time or skipped.
    */
   askCaptcha?: (imageBytes: Buffer) => Promise<string | null>;

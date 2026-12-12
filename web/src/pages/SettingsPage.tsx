@@ -32,6 +32,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { api } from '../lib/api';
 import { formatBytes, formatDateTime } from '../lib/format';
+import { ChannelsSection } from '../components/settings/ChannelsSection';
 
 interface SettingsPageProps {
   status: TelecomStatusResponse | null;
@@ -638,6 +639,11 @@ export function SettingsPage({ status, onReload }: SettingsPageProps) {
           )}
         </form>
       </section>
+
+      {/* 2b. Notification Channels (Telegram, Email SMTP, Webhooks) & Backup */}
+      {settings?.engineMode === 'native' && (
+        <ChannelsSection canManage={canManage} onBackupImported={onReload} />
+      )}
 
       {/* 3. Appearance & Localization */}
       <section

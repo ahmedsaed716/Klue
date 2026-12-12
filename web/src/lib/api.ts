@@ -2,14 +2,21 @@ import type {
   AddLinePayload,
   AuthConfigResponse,
   AuthUser,
+  ChannelsConfigResponse,
+  DiscoveredLine,
+  EmailConfig,
+  LineGroup,
   Permission,
   PortalUserRecord,
   RefreshEvery,
   ReportPeriod,
+  TelegramConfig,
+  TelegramLinkResponse,
   TelecomLinesResponse,
   TelecomSettingsResponse,
   TelecomStatusResponse,
   UpdateLinePayload,
+  WebhookConfig,
 } from '../../shared/types';
 
 const TOKEN_STORAGE_KEY = 'klue_portal_token';
@@ -146,6 +153,88 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
+  discoverLines: (payload: {
+    carrier: 'we' | 'vodafone' | 'orange';
+    lineType: 'mobile' | 'landline' | 'voice';
+    number: string;
+    password: string;
+  }) =>
+    request<{ discovered: DiscoveredLine[] }>('/api/telecom/lines/discover', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Notification Channels (Telegram, Email SMTP, Webhooks)
+  getChannels: () => request<ChannelsConfigResponse>('/api/telecom/channels'),
+  saveChannels: (payload: {
+    telegram?: Partial<TelegramConfig>;
+    email?: Partial<EmailConfig>;
+    webhooks?: WebhookConfig[];
+  }) =>
+    request<ChannelsConfigResponse>('/api/telecom/channels', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  saveChannelSecret: (name: string, value: string | null) =>
+    request<ChannelsConfigResponse>('/api/telecom/channels/secret', {
+      method: 'PUT',
+      body: JSON.stringify({ name, value }),
+    }),
+  createTelegramLink: () =>
+    request<TelegramLinkResponse>('/api/telecom/channels/telegram/link', {
+      method: 'POST',
+    }),
+  testChannel: (
+    payload:
+      | { kind: 'telegram'; chatId: number }
+      | { kind: 'email'; destinationId: string }
+      | { kind: 'webhook'; webhookId: string },
+  ) =>
+    request<{ ok: boolean }>('/api/telecom/channels/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Custom Home Groups / Tabs
+  listGroups: () => request<{ groups: LineGroup[] }>('/api/telecom/groups'),
+  createGroup: (name: string, lineIds: string[]) =>
+    request<{ group: LineGroup }>('/api/telecom/groups', {
+      method: 'POST',
+      body: JSON.stringify({ name, lineIds }),
+    }),
+  updateGroup: (id: string, patch: { name?: string; lineIds?: string[] }) =>
+    request<{ group: LineGroup }>(`/api/telecom/groups/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteGroup: (id: string) =>
+    request<void>(`/api/telecom/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // Backup Export / Import
+  exportBackup: async () => {
+    const token = getStoredToken();
+    const res = await fetch('/api/telecom/export', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(`Export failed (HTTP ${res.status})`, res.status);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `klue-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  },
+  importBackup: (payload: unknown) =>
+    request<{ ok: boolean; importedLines: number; mergedLines: number; importedGroups: number }>(
+      '/api/telecom/import',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   // Settings
   getSettings: () => request<TelecomSettingsResponse>('/api/telecom/settings'),

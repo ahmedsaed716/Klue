@@ -102,6 +102,13 @@ export interface DailyUsagePoint {
   used: number;
 }
 
+export interface HourlyUsagePoint {
+  date: string; // YYYY-MM-DD
+  hour: number; // 0..23
+  label: string; // e.g. "14:00"
+  used: number;
+}
+
 export interface MonthlyUsagePoint {
   month: string; // YYYY-MM
   used: number;
@@ -119,6 +126,7 @@ export interface BundleUsageHistory {
   bundleNameAr: string | null;
   unit: Unit;
   daily: DailyUsagePoint[];
+  hourly: HourlyUsagePoint[];
   monthly: MonthlyUsagePoint[];
   samples: HistorySamplePoint[];
   avgPerDay: number | null;
@@ -307,4 +315,90 @@ export interface UpdateLinePayload {
   mainBundle?: string | null;
   reminderOn?: boolean;
   alerts?: LineAlertPrefs;
+}
+
+// ── Notification Channels (Telegram, Email SMTP, Webhooks) ───────────────────
+
+export interface AlertKinds {
+  quota: boolean;
+  renewal: boolean;
+}
+
+export interface TelegramChatConfig {
+  id: number;
+  name: string;
+  lines: string[] | null; // null = all lines
+  alerts: AlertKinds;
+  dailyReport: boolean;
+}
+
+export interface TelegramConfig {
+  bot: string | null;
+  chats: TelegramChatConfig[];
+}
+
+export interface TelegramLinkResponse {
+  url: string;
+  expires: string;
+}
+
+export type SmtpSecurity = 'tls' | 'starttls' | 'none';
+
+export interface EmailDestinationConfig {
+  id: string;
+  name: string;
+  to: string[];
+  lines: string[] | null;
+  alerts: AlertKinds;
+  dailyReport: boolean;
+}
+
+export interface EmailConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  security: SmtpSecurity;
+  username: string;
+  from: string;
+  destinations: EmailDestinationConfig[];
+}
+
+export type WebhookKind = 'discord' | 'slack' | 'google_chat' | 'teams' | 'ntfy' | 'json';
+
+export interface WebhookConfig {
+  id: string;
+  name: string;
+  kind: WebhookKind;
+  lines: string[] | null;
+  alerts: AlertKinds;
+  dailyReport: boolean;
+}
+
+export interface ChannelsConfigResponse {
+  telegram: TelegramConfig;
+  email: EmailConfig;
+  webhooks: WebhookConfig[];
+  secretsSet: string[];
+  errors: Record<string, string>;
+  captchaModelLoaded: boolean;
+}
+
+// ── Custom Home Groups / Tabs ────────────────────────────────────────────────
+
+export interface LineGroup {
+  id: string;
+  name: string;
+  lineIds: string[];
+}
+
+// ── Linked-Line Auto-Discovery ───────────────────────────────────────────────
+
+export interface DiscoveredLine {
+  carrier: Exclude<Carrier, 'etisalat'>;
+  lineType: LineType;
+  number: string;
+  packageName: string | null;
+  balanceEgp: number | null;
+  mainSummary: string | null;
+  alreadyAdded: boolean;
 }

@@ -4,8 +4,11 @@ import os from 'node:os';
 import type {
   AddLinePayload,
   Carrier,
+  DiscoveredLine,
   LineAlertPrefs,
+  LineGroup,
   LineType,
+  NormalizedLine,
   RefreshEvery,
   ReportPeriod,
   TelecomLinesResponse,
@@ -23,13 +26,16 @@ import {
   type CarrierFetchContext,
   normalizeEgyptianNumber,
 } from './carriers/helpers.js';
-import { fetchWeLine } from './carriers/we.js';
+import { discoverWeOtherLines, fetchWeLine } from './carriers/we.js';
 import { fetchVodafoneLine } from './carriers/vodafone.js';
-import { fetchOrangeLine } from './carriers/orange.js';
+import { discoverOrangeOtherLines, fetchOrangeLine } from './carriers/orange.js';
 import { generateTelecomPdfReport } from './pdfReport.js';
+import { WeCaptchaOnnxSolver } from './captchaModel.js';
+import { ChannelsManager } from './channels/manager.js';
 
 const CAPTCHA_WAIT_MS = 180_000;
 const SCHEDULER_TICK_MS = 60_000;
+const GROUPS_SETTINGS_KEY = 'native_telecom_groups';
 
 function refreshIntervalMs(every: RefreshEvery): number {
   switch (every) {
@@ -101,6 +107,10 @@ function defaultAlertsForUsage(usage: RawKlueUsage | null): LineAlertPrefs {
   };
 }
 
+/**
+ * Records samples and updates daily + 24-hour usage buckets (`[dayTotal, h0..h23]`),
+ * matching `klue_core::stats::Day`.
+ */
 function recordHistoryAndStats(
   account: RawKlueAccount,
   usage: RawKlueUsage,
@@ -116,14 +126,15 @@ function recordHistoryAndStats(
   };
 
   const atSec = Math.floor(Date.parse(usage.fetched_at) / 1000) || Math.floor(Date.now() / 1000);
-  const dayKey = new Date(atSec * 1000).toISOString().slice(0, 10);
+  const atDate = new Date(atSec * 1000);
+  const dayKey = atDate.toISOString().slice(0, 10);
+  const hourIdx = atDate.getHours();
   const cutoffSec = atSec - 62 * 86400;
 
   for (const b of usage.bundles) {
     const prevList = Array.isArray(history.bundles[b.key]) ? [...history.bundles[b.key]] : [];
     const last = prevList.at(-1);
 
-    // Record daily delta into stats when remaining decreased within the same cycle
     if (last) {
       const [, prevRem, prevTotal] = last;
       const slack = Math.max(prevTotal * 0.002, 1e-6);
@@ -141,15 +152,20 @@ function recordHistoryAndStats(
         ledger.renewals.push([atSec, b.total]);
       } else if (prevRem > b.remaining) {
         const delta = Math.round((prevRem - b.remaining) * 1000) / 1000;
-        const currUsed = ledger.days[dayKey]?.[0] ?? 0;
-        ledger.days[dayKey] = [Math.round((currUsed + delta) * 1000) / 1000];
+        const existingArr = ledger.days[dayKey];
+        const dayArr =
+          Array.isArray(existingArr) && existingArr.length === 25
+            ? [...existingArr]
+            : [existingArr?.[0] ?? 0, ...new Array<number>(24).fill(0)];
+        dayArr[0] = Math.round((dayArr[0] + delta) * 1000) / 1000;
+        dayArr[1 + hourIdx] = Math.round((dayArr[1 + hourIdx] + delta) * 1000) / 1000;
+        ledger.days[dayKey] = dayArr;
       }
       stats.bundles[b.key] = ledger;
     } else if (!stats.bundles[b.key]) {
       stats.bundles[b.key] = { days: {}, renewals: [], seen: atSec };
     }
 
-    // Avoid duplicate reading within 60 seconds with identical remaining
     if (!last || Math.abs(atSec - last[0]) >= 60 || last[1] !== b.remaining) {
       prevList.push([atSec, b.remaining, b.total]);
     }
@@ -161,6 +177,8 @@ function recordHistoryAndStats(
 
 export class NativeTelecomEngine {
   public readonly events = new EventEmitter();
+  public readonly captchaSolver: WeCaptchaOnnxSolver;
+  public readonly channels: ChannelsManager;
   private readonly db: PortalDb;
   private readonly fetcher: CarrierFetcher;
   private readonly startedAt = new Date().toISOString();
@@ -174,13 +192,37 @@ export class NativeTelecomEngine {
   >();
   private scheduler: NodeJS.Timeout | null = null;
 
-  constructor(db: PortalDb, fetcher: CarrierFetcher = defaultCarrierFetcher, enableScheduler = true) {
+  constructor(
+    db: PortalDb,
+    fetcher: CarrierFetcher = defaultCarrierFetcher,
+    enableScheduler = true,
+  ) {
     this.db = db;
     this.fetcher = fetcher;
+    this.captchaSolver = new WeCaptchaOnnxSolver();
     this.events.setMaxListeners(100);
+
+    this.channels = new ChannelsManager({
+      db,
+      getLang: () => this.db.getNativePrefs().reportLang,
+      getServerName: () => this.db.getNativePrefs().serverName,
+      getLines: () => this.getLines().lines,
+      generatePdf: (lines: NormalizedLine[]) =>
+        generateTelecomPdfReport(
+          this.db.getNativePrefs().serverName,
+          lines,
+          this.db.getNativePrefs().reportPeriod,
+        ),
+      triggerRefresh: (ids) => this.triggerRefresh(ids),
+      answerCaptcha: (id, code) => this.answerCaptcha(id, code),
+      isCaptchaModelLoaded: () => this.captchaSolver.isAvailable(),
+      startBot: enableScheduler,
+    });
+
     if (enableScheduler) {
       this.scheduler = setInterval(() => {
         void this.refreshDue();
+        void this.channels.dispatchDailyReportsIfDue(this.db.getNativePrefs().dailyAt);
       }, SCHEDULER_TICK_MS);
       this.scheduler.unref?.();
     }
@@ -191,6 +233,7 @@ export class NativeTelecomEngine {
       clearInterval(this.scheduler);
       this.scheduler = null;
     }
+    this.channels.close();
     for (const [id, pending] of this.pendingCaptchas) {
       clearTimeout(pending.timer);
       pending.resolve(null);
@@ -222,6 +265,9 @@ export class NativeTelecomEngine {
 
   private makeFetchContext(): CarrierFetchContext {
     return {
+      solveCaptcha: this.captchaSolver.isAvailable()
+        ? (imageBuf: Buffer) => this.captchaSolver.solve(imageBuf)
+        : undefined,
       askCaptcha: (imageBuf: Buffer) => this.requestCaptcha(imageBuf),
     };
   }
@@ -240,6 +286,8 @@ export class NativeTelecomEngine {
 
       this.pendingCaptchas.set(id, { resolve, timer });
       this.events.emit('event', { type: 'captcha', id, image });
+      // Also forward captcha photo to linked Telegram chats so admins can reply remotely!
+      void this.channels.telegram.broadcastCaptcha(id, imageBuf);
     });
   }
 
@@ -267,6 +315,15 @@ export class NativeTelecomEngine {
     const freeMem = os.freemem();
     const cpus = os.cpus();
 
+    const channelErrors = this.channels.getConfigResponse().errors;
+    const problems: TelecomStatusResponse['problems'] = [];
+    if (failingIds.length > 0) {
+      problems.push({ kind: 'lines_failing', count: failingIds.length });
+    }
+    for (const [channel, error] of Object.entries(channelErrors)) {
+      problems.push({ kind: 'channel', channel, error });
+    }
+
     return {
       connected: true,
       configured: true,
@@ -284,10 +341,7 @@ export class NativeTelecomEngine {
       offline: false,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo',
       diskFree: null,
-      problems:
-        failingIds.length > 0
-          ? [{ kind: 'lines_failing', count: failingIds.length }]
-          : [],
+      problems,
       devices: [
         {
           id: 'native-engine',
@@ -346,7 +400,6 @@ export class NativeTelecomEngine {
       return { verified: true, usage };
     }
 
-    // Resolve line's own number (e.g. Orange home internet returns linked landline)
     let lineNumber = normalizedSignIn;
     let loginNumber: string | null = null;
     if (signInType !== payload.lineType) {
@@ -391,6 +444,163 @@ export class NativeTelecomEngine {
     return { id, verified: true, usage };
   }
 
+  /**
+   * Auto-discovers sibling lines on the same WE or Orange account (e.g. WE Ardy Landline
+   * & WE Mobile on a My WE account, or Orange DSL <-> Mobile on My Orange).
+   */
+  public async discoverOtherLines(input: {
+    carrier: Exclude<Carrier, 'etisalat'>;
+    lineType: LineType;
+    number: string;
+    password: string;
+  }): Promise<DiscoveredLine[]> {
+    const ctx = this.makeFetchContext();
+    let found: Array<{ lineType: LineType; number: string; usage: RawKlueUsage }> = [];
+
+    if (input.carrier === 'we') {
+      const normalized = normalizeEgyptianNumber(input.number, 'landline');
+      found = await discoverWeOtherLines(input.lineType, normalized, normalized, input.password, ctx);
+    } else if (input.carrier === 'orange') {
+      const normalized = normalizeEgyptianNumber(input.number, 'mobile');
+      found = await discoverOrangeOtherLines(input.lineType, normalized, input.password, ctx);
+    }
+
+    return found.map((item) => {
+      const exists = Boolean(
+        this.db.findTelecomLineByNumber(input.carrier, item.lineType, item.number),
+      );
+      const first = item.usage.bundles[0];
+      return {
+        carrier: input.carrier,
+        lineType: item.lineType,
+        number: item.number,
+        packageName: item.usage.package_name ?? null,
+        balanceEgp: item.usage.balance_egp ?? null,
+        mainSummary: first
+          ? `${first.remaining.toFixed(1)} / ${first.total.toFixed(1)} ${first.unit.toUpperCase()}`
+          : null,
+        alreadyAdded: exists,
+      };
+    });
+  }
+
+  private async evaluateAndDispatchAlerts(id: string): Promise<void> {
+    const entry = this.db.getTelecomLine(id);
+    if (!entry || entry.account.archived) return;
+    const prefs = this.db.getNativePrefs();
+    const norm = normalizeAccount(entry.account, prefs.shared, new Set());
+
+    let fired: string[] = [];
+    try {
+      fired = JSON.parse(entry.row.fired_json || '[]') as string[];
+    } catch {
+      fired = [];
+    }
+    const firedSet = new Set(fired);
+    let dirty = false;
+
+    // 1. Multi-threshold bundle low-quota alerts
+    for (const bundle of norm.bundles) {
+      if (bundle.state === 'inactive' || bundle.total <= 0) continue;
+      const pref = norm.alerts.bundles[bundle.key];
+      if (!pref?.enabled) continue;
+
+      const allThresholds = [
+        { value: pref.value, mode: pref.mode, tag: '' },
+        ...(pref.more ?? []).map((t) => ({
+          value: t.value,
+          mode: t.mode,
+          tag: t.mode === 'percent' ? `${t.value}%` : `${t.value}`,
+        })),
+      ]
+        .map((t) => ({
+          units: t.mode === 'percent' ? (bundle.total * t.value) / 100 : t.value,
+          tag: t.tag,
+        }))
+        .sort((a, b) => a.units - b.units); // lowest threshold first
+
+      const hit = allThresholds.find((t) => bundle.remaining <= t.units);
+      if (!hit) continue;
+
+      const expKey = bundle.expiresAt ? String(Math.floor(Date.parse(bundle.expiresAt) / 1000)) : '-';
+      const alertKey = hit.tag
+        ? `quota:${bundle.key}:${expKey}:at:${hit.tag}`
+        : `quota:${bundle.key}:${expKey}`;
+      if (firedSet.has(alertKey)) continue;
+
+      firedSet.add(alertKey);
+      dirty = true;
+      this.events.emit('event', {
+        type: 'alert',
+        event: {
+          kind: 'quota_low',
+          account_id: id,
+          bundle: { name: bundle.name, key: bundle.key },
+          threshold: hit.units,
+        },
+      });
+      void this.channels.dispatchAlert({
+        kind: 'quota_low',
+        line: norm,
+        bundleName: bundle.name,
+        remaining: bundle.remaining,
+        total: bundle.total,
+        unit: bundle.unit,
+        pct: bundle.remainingPct,
+        threshold: hit.units,
+      });
+    }
+
+    // 2. Renewal soon & renewal day alerts
+    if (norm.renewsAt) {
+      const renewMs = Date.parse(norm.renewsAt);
+      const nowMs = Date.now();
+      if (!Number.isNaN(renewMs) && renewMs > nowMs) {
+        const renewKeyTs = Math.floor(renewMs / 1000);
+        if (norm.isRenewalSoon) {
+          const key = `renew:${renewKeyTs}`;
+          if (!firedSet.has(key)) {
+            firedSet.add(key);
+            dirty = true;
+            this.events.emit('event', {
+              type: 'alert',
+              event: { kind: 'renewal_soon', account_id: id, renews_at: norm.renewsAt },
+            });
+            void this.channels.dispatchAlert({
+              kind: 'renewal_soon',
+              line: norm,
+              renewsAt: norm.renewsAt,
+            });
+          }
+        }
+        const sameDay =
+          new Date(nowMs).toISOString().slice(0, 10) ===
+          new Date(renewMs).toISOString().slice(0, 10);
+        if (norm.alerts.renewal_day && sameDay) {
+          const key = `renewday:${renewKeyTs}`;
+          if (!firedSet.has(key)) {
+            firedSet.add(key);
+            dirty = true;
+            this.events.emit('event', {
+              type: 'alert',
+              event: { kind: 'renewal_today', account_id: id, renews_at: norm.renewsAt },
+            });
+            void this.channels.dispatchAlert({
+              kind: 'renewal_today',
+              line: norm,
+              renewsAt: norm.renewsAt,
+            });
+          }
+        }
+      }
+    }
+
+    if (dirty) {
+      const trimmed = Array.from(firedSet).slice(-64);
+      this.db.updateTelecomLineState(id, { fired: trimmed });
+    }
+  }
+
   public async refreshLine(id: string): Promise<void> {
     if (this.refreshingIds.has(id)) return;
     const entry = this.db.getTelecomLine(id);
@@ -422,7 +632,6 @@ export class NativeTelecomEngine {
 
       const { history, stats } = recordHistoryAndStats(entry.account, usage);
       const alerts = entry.account.alerts ?? defaultAlertsForUsage(usage);
-      // Ensure newly discovered bundles have default alert entries
       for (const b of usage.bundles) {
         if (!alerts.bundles[b.key]) {
           const tenth = Math.round(b.total * 0.1);
@@ -446,23 +655,7 @@ export class NativeTelecomEngine {
         stats,
       });
 
-      // Emit low-quota alert SSE if newly triggered
-      const prefs = this.db.getNativePrefs();
-      const updated = this.db.getTelecomLine(id);
-      if (updated) {
-        const norm = normalizeAccount(updated.account, prefs.shared, new Set());
-        if (norm.isLowQuota && norm.mainQuota) {
-          this.events.emit('event', {
-            type: 'alert',
-            event: {
-              kind: 'quota_low',
-              account_id: id,
-              bundle: { name: norm.mainQuota.name, key: norm.mainQuota.key },
-              threshold: norm.mainQuota.alertThreshold ?? 0,
-            },
-          });
-        }
-      }
+      await this.evaluateAndDispatchAlerts(id);
     } catch (err) {
       const fetchErr =
         err instanceof CarrierFetchError
@@ -486,7 +679,9 @@ export class NativeTelecomEngine {
 
   public triggerRefresh(ids: string[] | null): void {
     const rows = this.db.listTelecomLines().filter((r) => !r.account.archived);
-    const targetIds = ids ? ids.filter((id) => rows.some((r) => r.account.id === id)) : rows.map((r) => r.account.id);
+    const targetIds = ids
+      ? ids.filter((id) => rows.some((r) => r.account.id === id))
+      : rows.map((r) => r.account.id);
     const isAll = ids === null;
 
     void (async () => {
@@ -532,8 +727,10 @@ export class NativeTelecomEngine {
       renewal: { enabled: true, value: 2, unit: 'days' },
       renewal_day: false,
     };
+    let clearFired = false;
     if (patch.alerts !== undefined) {
       alerts = patch.alerts;
+      clearFired = true; // re-arm alerts when thresholds change
     } else if (patch.reminderOn !== undefined) {
       alerts = {
         ...alerts,
@@ -548,14 +745,189 @@ export class NativeTelecomEngine {
       mainBundle: patch.mainBundle,
       alerts,
     });
+    if (ok && clearFired) {
+      this.db.updateTelecomLineState(id, { fired: [] });
+    }
     if (ok) this.bumpRev();
     return ok;
   }
 
   public deleteLine(id: string): boolean {
     const ok = this.db.deleteTelecomLine(id);
-    if (ok) this.bumpRev();
+    if (ok) {
+      // Remove line from any custom groups
+      const groups = this.listGroups();
+      const cleaned = groups.map((g) => ({
+        ...g,
+        lineIds: g.lineIds.filter((lid) => lid !== id),
+      }));
+      this.saveGroups(cleaned);
+      this.bumpRev();
+    }
     return ok;
+  }
+
+  // ── Custom Home Groups / Tabs ──────────────────────────────────────────────
+
+  public listGroups(): LineGroup[] {
+    const raw = this.db.getSetting(GROUPS_SETTINGS_KEY);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as LineGroup[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveGroups(groups: LineGroup[]): void {
+    this.db.setSetting(GROUPS_SETTINGS_KEY, JSON.stringify(groups), false);
+  }
+
+  public createGroup(name: string, lineIds: string[]): LineGroup {
+    const groups = this.listGroups();
+    const group: LineGroup = {
+      id: crypto.randomUUID().slice(0, 8),
+      name: name.trim() || 'Group',
+      lineIds: Array.from(new Set(lineIds)),
+    };
+    groups.push(group);
+    this.saveGroups(groups);
+    this.bumpRev();
+    return group;
+  }
+
+  public updateGroup(id: string, patch: { name?: string; lineIds?: string[] }): LineGroup | null {
+    const groups = this.listGroups();
+    const idx = groups.findIndex((g) => g.id === id);
+    if (idx === -1) return null;
+    groups[idx] = {
+      ...groups[idx],
+      name: patch.name !== undefined ? patch.name.trim() || groups[idx].name : groups[idx].name,
+      lineIds: patch.lineIds !== undefined ? Array.from(new Set(patch.lineIds)) : groups[idx].lineIds,
+    };
+    this.saveGroups(groups);
+    this.bumpRev();
+    return groups[idx];
+  }
+
+  public deleteGroup(id: string): boolean {
+    const groups = this.listGroups();
+    const next = groups.filter((g) => g.id !== id);
+    if (next.length === groups.length) return false;
+    this.saveGroups(next);
+    this.bumpRev();
+    return true;
+  }
+
+  // ── JSON Export / Import Backup ────────────────────────────────────────────
+
+  public exportBackup() {
+    const rows = this.db.listTelecomLines();
+    return {
+      format: 'klue-portal-backup',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      preferences: this.db.getNativePrefs(),
+      groups: this.listGroups(),
+      channels: this.channels.getState(),
+      lines: rows.map(({ account }) => ({
+        id: account.id,
+        carrier: account.carrier,
+        line: account.line,
+        number: account.number,
+        login: account.login ?? null,
+        nickname: account.nickname ?? null,
+        owner_name: account.owner_name ?? null,
+        refresh: account.refresh ?? null,
+        archived: Boolean(account.archived),
+        main_bundle: account.main_bundle ?? null,
+        alerts: account.alerts,
+        usage: account.usage ?? null,
+        history: account.history ?? { bundles: {} },
+        stats: account.stats ?? { bundles: {} },
+        created_at: account.created_at,
+      })),
+    };
+  }
+
+  public importBackup(payload: {
+    preferences?: Partial<NativePortalPrefs>;
+    groups?: LineGroup[];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    lines?: Array<Record<string, any>>;
+  }): { importedLines: number; mergedLines: number; importedGroups: number } {
+    let importedLines = 0;
+    let mergedLines = 0;
+
+    if (payload.preferences?.shared) {
+      this.updatePrefs({
+        refresh: payload.preferences.shared.refresh,
+        vatIncluded: payload.preferences.shared.vatIncluded,
+        consolidate: payload.preferences.shared.consolidate,
+      });
+    }
+
+    if (Array.isArray(payload.lines)) {
+      for (const item of payload.lines) {
+        if (!item?.carrier || !item?.line || !item?.number) continue;
+        const existing = this.db.findTelecomLineByNumber(item.carrier, item.line, item.number);
+        if (existing) {
+          this.db.updateTelecomLineMeta(existing.id, {
+            nickname: item.nickname ?? undefined,
+            refreshInterval: item.refresh ?? undefined,
+            archived: typeof item.archived === 'boolean' ? item.archived : undefined,
+            mainBundle: item.main_bundle ?? undefined,
+            alerts: item.alerts ?? undefined,
+          });
+          if (item.history || item.stats || item.usage) {
+            this.db.updateTelecomLineState(existing.id, {
+              usage: item.usage ?? undefined,
+              history: item.history ?? undefined,
+              stats: item.stats ?? undefined,
+            });
+          }
+          mergedLines++;
+        } else {
+          // Imported lines without a password keep empty encrypted slot until re-authenticated or updated
+          this.db.insertTelecomLine({
+            id: typeof item.id === 'string' ? item.id : undefined,
+            carrier: item.carrier,
+            lineType: item.line,
+            number: item.number,
+            login: item.login ?? null,
+            nickname: item.nickname ?? null,
+            ownerName: item.owner_name ?? null,
+            password: typeof item.password === 'string' ? item.password : '',
+            alerts: item.alerts ?? defaultAlertsForUsage(item.usage ?? null),
+            usage: item.usage ?? null,
+            history: item.history ?? { bundles: {} },
+            stats: item.stats ?? { bundles: {} },
+          });
+          importedLines++;
+        }
+      }
+    }
+
+    let importedGroups = 0;
+    if (Array.isArray(payload.groups)) {
+      const current = this.listGroups();
+      for (const g of payload.groups) {
+        if (!g?.name || !Array.isArray(g.lineIds)) continue;
+        if (!current.some((x) => x.id === g.id || x.name === g.name)) {
+          current.push({
+            id: g.id || crypto.randomUUID().slice(0, 8),
+            name: g.name,
+            lineIds: g.lineIds,
+          });
+          importedGroups++;
+        }
+      }
+      this.saveGroups(current);
+    }
+
+    this.bumpRev();
+    return { importedLines, mergedLines, importedGroups };
   }
 
   public getPrefs(): NativePortalPrefs {

@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
   AlertTriangle,
   FileDown,
+  FolderKanban,
   Loader2,
   Plus,
   Radio,
@@ -13,9 +14,11 @@ import {
   Server,
   Signal,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type {
   Carrier,
+  LineGroup,
   NormalizedLine,
   TelecomLinesResponse,
   TelecomStatusResponse,
@@ -57,6 +60,60 @@ export function DashboardPage({
   const [editingLine, setEditingLine] = useState<NormalizedLine | null>(null);
   const [deletingLine, setDeletingLine] = useState<NormalizedLine | null>(null);
 
+  // Custom Home Tabs / Groups
+  const [groups, setGroups] = useState<LineGroup[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupLineIds, setNewGroupLineIds] = useState<string[]>([]);
+  const [savingGroup, setSavingGroup] = useState(false);
+
+  const loadGroups = async () => {
+    try {
+      const { groups: list } = await api.listGroups();
+      setGroups(list);
+      setActiveGroupId((prev) => (prev && !list.some((g) => g.id === prev) ? null : prev));
+    } catch {
+      // Groups are optional in klue-server proxy mode
+    }
+  };
+
+  useEffect(() => {
+    if (status?.engineMode === 'native' || !status) {
+      void loadGroups();
+    }
+  }, [status?.engineMode, linesData?.rev]);
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupName.trim()) return;
+    setSavingGroup(true);
+    setActionError(null);
+    try {
+      const { group: created } = await api.createGroup(newGroupName.trim(), newGroupLineIds);
+      await loadGroups();
+      setActiveGroupId(created.id);
+      setNewGroupName('');
+      setNewGroupLineIds([]);
+      setGroupModalOpen(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to create tab');
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleDeleteGroup = async (id: string) => {
+    setActionError(null);
+    try {
+      await api.deleteGroup(id);
+      if (activeGroupId === id) setActiveGroupId(null);
+      await loadGroups();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to delete tab');
+    }
+  };
+
   const allLines = linesData?.lines ?? [];
   const activeLines = useMemo(() => allLines.filter((l) => !l.archived), [allLines]);
   const archivedCount = allLines.length - activeLines.length;
@@ -70,9 +127,16 @@ export function DashboardPage({
     return Array.from(set);
   }, [activeLines]);
 
+  const activeGroup = useMemo(
+    () => (activeGroupId ? groups.find((g) => g.id === activeGroupId) ?? null : null),
+    [groups, activeGroupId],
+  );
+
   const visibleLines = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const allowedIds = activeGroup ? new Set(activeGroup.lineIds) : null;
     return allLines.filter((l) => {
+      if (allowedIds && !allowedIds.has(l.id)) return false;
       if (!showArchived && l.archived) return false;
       if (carrierFilter !== 'all' && l.carrier !== carrierFilter) return false;
       if (!q) return true;
@@ -84,7 +148,7 @@ export function DashboardPage({
         (l.packageNameAr ?? '').toLowerCase().includes(q)
       );
     });
-  }, [allLines, showArchived, carrierFilter, search]);
+  }, [allLines, activeGroup, showArchived, carrierFilter, search]);
 
   const handleRefreshAll = async () => {
     setActionError(null);
@@ -412,6 +476,81 @@ export function DashboardPage({
         </div>
       </section>
 
+      {/* Custom Home Tabs / Groups */}
+      {(status?.engineMode !== 'klue-server' || groups.length > 0) && (
+        <section className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveGroupId(null)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+            style={{
+              backgroundColor: activeGroupId === null ? 'var(--brand-accent)' : 'var(--bg-card)',
+              color: activeGroupId === null ? 'var(--brand-accent-fg)' : 'var(--text-secondary)',
+              border: `1px solid ${
+                activeGroupId === null ? 'var(--brand-accent)' : 'var(--border-default)'
+              }`,
+            }}
+          >
+            <FolderKanban className="h-3.5 w-3.5" />
+            <span>{t('groups.allLines')}</span>
+            <span className="opacity-75">({activeLines.length})</span>
+          </button>
+
+          {groups.map((group) => {
+            const active = activeGroupId === group.id;
+            return (
+              <div
+                key={group.id}
+                className="inline-flex items-center rounded-lg text-xs font-semibold transition"
+                style={{
+                  backgroundColor: active ? 'var(--brand-accent)' : 'var(--bg-card)',
+                  color: active ? 'var(--brand-accent-fg)' : 'var(--text-secondary)',
+                  border: `1px solid ${active ? 'var(--brand-accent)' : 'var(--border-default)'}`,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveGroupId(group.id)}
+                  className="px-3 py-1.5 cursor-pointer"
+                >
+                  {group.name} <span className="opacity-75">({group.lineIds.length})</span>
+                </button>
+                {canManage && (
+                  <button
+                    type="button"
+                    title={t('groups.deleteTab')}
+                    onClick={() => void handleDeleteGroup(group.id)}
+                    className="pe-2 ps-0.5 py-1.5 opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {canManage && status?.engineMode !== 'klue-server' && (
+            <button
+              type="button"
+              onClick={() => {
+                setNewGroupName('');
+                setNewGroupLineIds([]);
+                setGroupModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer"
+              style={{
+                backgroundColor: 'var(--bg-raised)',
+                color: 'var(--text-secondary)',
+                border: '1px dashed var(--border-strong)',
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {t('groups.newTab')}
+            </button>
+          )}
+        </section>
+      )}
+
       {/* Filter & Search Bar */}
       <section
         className="flex flex-col gap-3 rounded-xl p-3.5 md:flex-row md:items-center md:justify-between"
@@ -560,6 +699,127 @@ export function DashboardPage({
         onClose={() => setDeletingLine(null)}
         onDeleted={() => void onReload()}
       />
+
+      {/* Create Home Tab Modal */}
+      {groupModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]">
+          <div
+            className="w-full max-w-md rounded-2xl shadow-2xl"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              border: '1px solid var(--border-default)',
+            }}
+          >
+            <div
+              className="flex items-center justify-between px-5 py-4"
+              style={{ borderBottom: '1px solid var(--border-default)' }}
+            >
+              <h2 className="text-base font-bold">{t('groups.createTab')}</h2>
+              <button
+                type="button"
+                onClick={() => setGroupModalOpen(false)}
+                className="rounded-lg p-1.5 transition hover:opacity-80 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleCreateGroup(e)} className="space-y-4 p-5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">{t('groups.tabName')}</label>
+                <input
+                  type="text"
+                  required
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  placeholder={t('groups.tabName')}
+                  className="w-full rounded-lg px-3 py-2 text-sm outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold">
+                  {t('groups.pickLines')}
+                </label>
+                <div
+                  className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg p-2.5"
+                  style={{
+                    backgroundColor: 'var(--bg-raised)',
+                    border: '1px solid var(--border-default)',
+                  }}
+                >
+                  {allLines.length === 0 ? (
+                    <p className="py-2 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {t('dashboard.noLinesTitle')}
+                    </p>
+                  ) : (
+                    allLines.map((l) => {
+                      const checked = newGroupLineIds.includes(l.id);
+                      return (
+                        <label
+                          key={l.id}
+                          className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setNewGroupLineIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, l.id]
+                                    : prev.filter((id) => id !== l.id),
+                                );
+                              }}
+                              className="h-4 w-4 rounded accent-[var(--brand-accent)]"
+                            />
+                            <span className="truncate font-medium">{l.displayName}</span>
+                          </div>
+                          <span className="font-mono text-[11px]" dir="ltr" style={{ color: 'var(--text-muted)' }}>
+                            {l.prettyNumber}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setGroupModalOpen(false)}
+                  className="rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-raised)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border-default)',
+                  }}
+                >
+                  {t('modals.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingGroup || !newGroupName.trim()}
+                  className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--brand-primary)',
+                    color: 'var(--brand-primary-fg)',
+                  }}
+                >
+                  {savingGroup && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {t('groups.createTab')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

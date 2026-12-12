@@ -531,39 +531,65 @@ async function openWeSession(
     // non-fatal
   }
 
-  // Captcha challenge
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const capRes: any = await http.postJson(
-    CAPTCHA_URL,
-    { merchantName: 'E-Care', serviceName: 'Login', identifier: number },
-    { ...corsHeaders(), 'Accept-Language': 'en-US,en;q=0.9' },
-    'WE captcha',
-  );
-
-  const capStatus = jsonText(capRes?.status);
-  const capToken = jsonText(capRes?.token) ?? '';
-  if (capStatus?.toLowerCase() === 'blocked' || !capToken) {
-    throw new CarrierFetchError(
-      'captcha_blocked',
-      new Date(Date.now() + BLOCK_BACKOFF_MS).toISOString(),
+  // Captcha challenge with ONNX auto-solver (up to 1 + 8 rerolls) -> interactive human fallback
+  const requestChallenge = async (): Promise<{ token: string; image: Buffer | null }> => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const capRes: any = await http.postJson(
+      CAPTCHA_URL,
+      { merchantName: 'E-Care', serviceName: 'Login', identifier: number },
+      { ...corsHeaders(), 'Accept-Language': 'en-US,en;q=0.9' },
+      'WE captcha',
     );
-  }
+    const capStatus = jsonText(capRes?.status);
+    const token = jsonText(capRes?.token) ?? '';
+    if (capStatus?.toLowerCase() === 'blocked' || !token) {
+      throw new CarrierFetchError(
+        'captcha_blocked',
+        new Date(Date.now() + BLOCK_BACKOFF_MS).toISOString(),
+      );
+    }
+    const image =
+      jsonTruthy(capRes?.requireInteraction) && typeof capRes?.captcha === 'string'
+        ? decodeDataUri(capRes.captcha)
+        : null;
+    return { token, image };
+  };
 
+  let challenge = await requestChallenge();
   let code: string | null = null;
-  if (jsonTruthy(capRes?.requireInteraction) && typeof capRes?.captcha === 'string') {
-    const imgBuf = decodeDataUri(capRes.captcha);
-    if (imgBuf) {
-      if (!ctx.askCaptcha) {
-        throw new CarrierFetchError('captcha_unsolved');
+
+  if (challenge.image && ctx.solveCaptcha) {
+    for (let attempt = 0; attempt <= 8; attempt++) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, 600));
+        challenge = await requestChallenge();
       }
-      const userAnswer = await ctx.askCaptcha(imgBuf);
-      const cleaned = userAnswer ? cleanCaptchaCode(userAnswer) : '';
-      if (!cleaned) {
-        throw new CarrierFetchError('captcha_unsolved');
+      if (!challenge.image) {
+        code = null;
+        break;
       }
-      code = cleaned;
+      const auto = await ctx.solveCaptcha(challenge.image);
+      const cleaned = auto ? cleanCaptchaCode(auto) : '';
+      if (cleaned) {
+        code = cleaned;
+        break;
+      }
     }
   }
+
+  if (challenge.image && !code) {
+    if (!ctx.askCaptcha) {
+      throw new CarrierFetchError('captcha_unsolved');
+    }
+    const userAnswer = await ctx.askCaptcha(challenge.image);
+    const cleaned = userAnswer ? cleanCaptchaCode(userAnswer) : '';
+    if (!cleaned) {
+      throw new CarrierFetchError('captcha_unsolved');
+    }
+    code = cleaned;
+  }
+
+  const capToken = challenge.token;
 
   // Authenticate
   const authPayload: Record<string, unknown> = {
@@ -893,5 +919,49 @@ export async function fetchWeLine(
       return retry.usage;
     }
     throw err;
+  }
+}
+
+/**
+ * Discovers all sibling lines on the same My WE account (Home Internet, WE Ardy Landline, WE Mobile)
+ * reusing the kept session opened during verification.
+ */
+export async function discoverWeOtherLines(
+  excludeLine: LineType,
+  signInNumber: string,
+  excludeNumber: string,
+  password: string,
+  ctx: CarrierFetchContext,
+): Promise<Array<{ lineType: LineType; number: string; usage: RawKlueUsage }>> {
+  try {
+    const { session } = await openWeSession(signInNumber, password, ctx);
+    const results: Array<{ lineType: LineType; number: string; usage: RawKlueUsage }> = [];
+    const task = session.busy.then(async () => {
+      const linesRes = await session.http.postJson(
+        `${API}/v1/account/getAssociatedLines`,
+        { subscriberId: session.auth.subscriberId, serviceNumber: session.fbbId },
+        apiHeaders(session.auth.csrfToken, session.auth.utoken),
+        'WE associated lines',
+      );
+      if (!retOk(linesRes)) return;
+      const assoc = parseWeAssociatedLines(linesRes);
+      for (const other of assoc) {
+        if (other.line === excludeLine && other.number === excludeNumber) continue;
+        try {
+          const usage =
+            other.subscriberId === session.auth.subscriberId
+              ? await readOwnFbb(session)
+              : await readSwitchedLine(session, other);
+          results.push({ lineType: other.line, number: other.number, usage });
+        } catch {
+          // skip unreadable sibling line
+        }
+      }
+    });
+    session.busy = task.catch(() => undefined);
+    await task;
+    return results;
+  } catch {
+    return [];
   }
 }

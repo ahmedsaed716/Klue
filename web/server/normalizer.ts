@@ -6,6 +6,7 @@ import type {
   Carrier,
   DailyUsagePoint,
   HistorySamplePoint,
+  HourlyUsagePoint,
   LineAlertPrefs,
   LineType,
   MonthlyUsagePoint,
@@ -356,8 +357,9 @@ function buildUsageHistory(
     const partKeys =
       bundle.parts.length > 0 ? bundle.parts.map((p) => p.key) : [bundle.key];
 
-    // Aggregate daily usage across parts (converting units if consolidated)
+    // Aggregate daily & hourly usage across parts (converting units if consolidated)
     const dayTotals = new Map<string, number>();
+    const hourTotals = new Map<string, number[]>();
     for (const key of partKeys) {
       const ledger = statsBundles[key];
       const sourceUnit = rawUnitMap.get(key) ?? bundle.unit;
@@ -366,6 +368,15 @@ function buildUsageHistory(
           const used = Array.isArray(arr) && arr.length > 0 ? Number(arr[0]) || 0 : 0;
           const converted = inUnit(used, sourceUnit, bundle.unit);
           dayTotals.set(date, round3((dayTotals.get(date) ?? 0) + converted));
+          if (Array.isArray(arr) && arr.length === 25) {
+            const existingHours = hourTotals.get(date) ?? new Array<number>(24).fill(0);
+            for (let h = 0; h < 24; h++) {
+              existingHours[h] = round3(
+                existingHours[h] + inUnit(Number(arr[h + 1]) || 0, sourceUnit, bundle.unit),
+              );
+            }
+            hourTotals.set(date, existingHours);
+          }
         }
       }
     }
@@ -381,7 +392,7 @@ function buildUsageHistory(
       total: round3(tot),
     }));
 
-    // Fallback: if stats are empty but we have history samples, derive daily deltas
+    // Fallback: if stats are empty but we have history samples, derive daily & hourly deltas
     if (dayTotals.size === 0 && samples.length >= 2) {
       for (let i = 1; i < samples.length; i++) {
         const prev = samples[i - 1];
@@ -390,6 +401,10 @@ function buildUsageHistory(
         if (delta > 0 && Math.abs(curr.total - prev.total) <= prev.total * 0.01) {
           const dayKey = curr.at.slice(0, 10);
           dayTotals.set(dayKey, round3((dayTotals.get(dayKey) ?? 0) + delta));
+          const hr = new Date(curr.at).getHours();
+          const hrs = hourTotals.get(dayKey) ?? new Array<number>(24).fill(0);
+          hrs[hr] = round3(hrs[hr] + delta);
+          hourTotals.set(dayKey, hrs);
         }
       }
     }
@@ -399,6 +414,21 @@ function buildUsageHistory(
       date,
       used: round3(dayTotals.get(date) ?? 0),
     }));
+
+    // Flatten last 2 days of hourly usage (up to 48 hours)
+    const hourly: HourlyUsagePoint[] = [];
+    for (const date of sortedDates.slice(-2)) {
+      const hrs = hourTotals.get(date);
+      if (!hrs) continue;
+      for (let h = 0; h < 24; h++) {
+        hourly.push({
+          date,
+          hour: h,
+          label: `${String(h).padStart(2, '0')}:00`,
+          used: round3(hrs[h]),
+        });
+      }
+    }
 
     // Aggregate monthly totals across all recorded days
     const monthTotals = new Map<string, number>();
@@ -423,6 +453,7 @@ function buildUsageHistory(
       bundleNameAr: bundle.nameAr,
       unit: bundle.unit,
       daily,
+      hourly,
       monthly,
       samples: samples.slice(-120),
       avgPerDay,

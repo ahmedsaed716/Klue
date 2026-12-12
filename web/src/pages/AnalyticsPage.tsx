@@ -18,7 +18,7 @@ import { useTheme } from '../context/ThemeContext';
 import { formatAmount, formatDateTime, formatShortDate } from '../lib/format';
 import { CarrierBadge, LineTypeBadge } from '../components/CarrierBadge';
 
-type ChartView = 'daily' | 'monthly' | 'remaining';
+type ChartView = 'daily' | 'hourly' | 'monthly' | 'remaining';
 
 interface AnalyticsPageProps {
   linesData: TelecomLinesResponse | null;
@@ -80,6 +80,14 @@ export function AnalyticsPage({ linesData }: AnalyticsPageProps) {
     }));
   }, [history, lang]);
 
+  const hourlyData = useMemo(() => {
+    if (!history) return [];
+    return (history.hourly ?? []).map((h) => ({
+      label: `${h.date.slice(5)} ${h.label}`,
+      used: h.used,
+    }));
+  }, [history]);
+
   const monthlyData = useMemo(() => {
     if (!history) return [];
     return history.monthly.map((m) => ({
@@ -98,14 +106,15 @@ export function AnalyticsPage({ linesData }: AnalyticsPageProps) {
   }, [history, lang]);
 
   const statsSummary = useMemo(() => {
-    const series = view === 'monthly' ? monthlyData : dailyData;
+    const series =
+      view === 'monthly' ? monthlyData : view === 'hourly' ? hourlyData : dailyData;
     const total = series.reduce((sum, item) => sum + item.used, 0);
     let peak = { label: '—', used: 0 };
     for (const d of dailyData) {
       if (d.used > peak.used) peak = { label: d.label, used: d.used };
     }
     return { total, peak };
-  }, [view, dailyData, monthlyData]);
+  }, [view, dailyData, hourlyData, monthlyData]);
 
   const handleSelectLine = (id: string) => {
     setSelectedLineId(id);
@@ -220,6 +229,7 @@ export function AnalyticsPage({ linesData }: AnalyticsPageProps) {
           {(
             [
               { id: 'daily', label: t('analytics.dailyView') },
+              { id: 'hourly', label: t('analytics.hourlyView') },
               { id: 'monthly', label: t('analytics.monthlyView') },
               { id: 'remaining', label: t('analytics.remainingTrend') },
             ] as const
@@ -335,9 +345,11 @@ export function AnalyticsPage({ linesData }: AnalyticsPageProps) {
           <h3 className="text-sm font-bold">
             {view === 'daily'
               ? t('analytics.dailyView')
-              : view === 'monthly'
-                ? t('analytics.monthlyView')
-                : t('analytics.remainingTrend')}
+              : view === 'hourly'
+                ? t('analytics.hourlyView')
+                : view === 'monthly'
+                  ? t('analytics.monthlyView')
+                  : t('analytics.remainingTrend')}
           </h3>
           {activeBundle && (
             <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -348,6 +360,7 @@ export function AnalyticsPage({ linesData }: AnalyticsPageProps) {
         </div>
 
         {(view === 'daily' && dailyData.length === 0) ||
+        (view === 'hourly' && hourlyData.length === 0) ||
         (view === 'monthly' && monthlyData.length === 0) ||
         (view === 'remaining' && remainingData.length === 0) ? (
           <div
@@ -396,7 +409,13 @@ export function AnalyticsPage({ linesData }: AnalyticsPageProps) {
                 </AreaChart>
               ) : (
                 <BarChart
-                  data={view === 'daily' ? dailyData : monthlyData}
+                  data={
+                    view === 'daily'
+                      ? dailyData
+                      : view === 'hourly'
+                        ? hourlyData
+                        : monthlyData
+                  }
                   margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
