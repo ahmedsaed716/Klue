@@ -35,14 +35,16 @@
 
 ## Features
 
-- **Every line at a glance.** What's left, the package and its speed, the balance and what to recharge before the package renews (without VAT, or with it if you prefer), the renewal date and the payment history, for each of your numbers.
+- **Every line at a glance.** What's left, the package and its speed, the balance and what to recharge before the package renews (without VAT, or with it if you prefer), the renewal date, the payment history and, on Vodafone, the minutes used on calls, for each of your numbers.
+- **Related bundles together.** Add-ons, rollovers and gifts show inside the bundle they add to, in a brighter shade on its bar, with alerts on what they add up to; or each on its own, if you prefer. Vodafone's gift units get their own bundle instead of swelling the main one.
 - **Home.** The lines you pick, from any carrier, as cards on one page, in tabs of your own. A line can have a card for each bundle you want to watch.
-- **Usage graphs.** What was left after every refresh and what you used per day or per hour, with averages and the day you'll run out.
+- **Usage graphs and statistics.** What was left after every refresh and what you used per day or per hour, with averages and the day you'll run out. Every past cycle and month is kept, to look into day by day or hour by hour.
 - **Alerts that land.** Low-quota and renewal notifications with sound, per number or for all of them, at as many points as you like (20% and again at 10%, say), even ones that came due while Klue was closed. A line that couldn't be refreshed gets a caution sign saying why.
 - **Arabic and English.** A fully mirrored right-to-left layout, using the carriers' own Arabic names.
 - **Light, Dark and Match.** Match dresses the app in each carrier's colours.
 - **Stays out of the way.** A tray quick view of every number, launch at startup, built-in updates.
-- **Klue Server.** Run Klue on your own VPS in Docker and it checks your lines around the clock, even with your computer off. It sends alerts and a daily report through a Telegram bot, email and webhooks (Discord, Slack, Google Chat, Teams, ntfy), each chat, address and webhook with the lines you give it, and keeps every computer you use Klue on in step. Set up from the app with one key; switch back any time.
+- **Klue Server.** Run Klue on your own VPS in Docker and it checks your lines around the clock, even with your computer off. It sends alerts and a daily report through a Telegram bot, email and webhooks (Discord, Slack, Google Chat, Teams, ntfy), each chat, address and webhook with the lines you give it, and keeps every computer you use Klue on in step. Set up from the app with one key; switch back any time. Sub keys show another computer some of your lines and nothing else.
+- **klue-cli.** Everything from a terminal too: your lines, refreshes, statistics, alerts, settings and the server, with JSON for scripts. See [docs/cli.md](docs/cli.md).
 - **Private.** Passwords stay in your system's credential store. Klue talks to your carrier and nothing else (apart from GitHub, to check for updates). Klue Server runs on your own machine and only contacts the carriers and the channels you set up.
 
 ## Supported lines
@@ -68,6 +70,8 @@ docker logs klue-server
 ```
 
 The log shows the server's key. In Klue, open **Settings → Server**, give it the server's address and the key, and your lines move over (nothing is deleted from your computer). Telegram, email, webhooks and the PDF report are set up from the same Settings. The server makes its own certificate and the key pins it, so no domain or reverse proxy is needed.
+
+To share some of your lines without sharing them all, make a sub key in **Settings → Sub keys**: the computer it's pasted into sees those lines and nothing else, and refreshes them only if you let it. The image comes with [klue-cli](docs/cli.md), too: `docker exec klue-server klue-cli lines`.
 
 To update it, keeping its data and the way it was started (another port, a folder for the data, Docker Compose…):
 
@@ -98,8 +102,9 @@ Grab the latest build for Windows, macOS (Apple Silicon and Intel) or Linux (`.d
 You need Rust 1.92 or newer with CMake and Clang (and NASM and LLVM on Windows).
 
 ```sh
-cargo run --release      # the app
-cargo run -- --demo      # try it with made-up numbers
+cargo run --release                  # the app
+cargo run -- --demo                  # try it with made-up numbers
+cargo run -p klue-cli -- --demo      # klue-cli, on the same made-up numbers
 cargo test -p klue-core --no-default-features
 ```
 
