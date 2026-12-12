@@ -5,14 +5,17 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Crown,
   Eye,
   EyeOff,
+  Home,
   Info,
   Loader2,
   Lock,
-  Phone,
   PhoneCall,
   Plus,
+  Router,
+  Smartphone,
   Sparkles,
   Upload,
   Wifi,
@@ -43,6 +46,7 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
   const [step, setStep] = useState<WizardStep>(1);
   const [carrier, setCarrier] = useState<AddLinePayload['carrier']>('we');
   const [lineType, setLineType] = useState<LineType>('landline');
+  const [isOneHome, setIsOneHome] = useState(false);
   const [number, setNumber] = useState('');
   const [password, setPassword] = useState('');
   const [nickname, setNickname] = useState('');
@@ -69,6 +73,7 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
     setStep(1);
     setCarrier('we');
     setLineType('landline');
+    setIsOneHome(false);
     setNumber('');
     setPassword('');
     setNickname('');
@@ -89,6 +94,7 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
     setCarrier(picked);
     const allowed = CARRIER_LINE_TYPES[picked];
     setLineType(allowed[0]);
+    setIsOneHome(false);
     setError(null);
     // Vodafone only has Mobile, so jump straight to Step 3 (Sign in)
     if (allowed.length === 1) {
@@ -98,8 +104,9 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
     }
   };
 
-  const handlePickLineType = (lt: LineType) => {
+  const handlePickLineType = (lt: LineType, oneHome = false) => {
     setLineType(lt);
+    setIsOneHome(oneHome);
     setError(null);
     setStep(3);
   };
@@ -120,6 +127,22 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
       });
       setAddedNumber(trimmedNumber);
       onAdded();
+
+      // If OneHome was selected, also add the linked Ardy voice landline on the same account
+      if (carrier === 'we' && isOneHome) {
+        try {
+          await api.addLine({
+            carrier: 'we',
+            lineType: 'voice',
+            number: trimmedNumber,
+            password: rawPassword,
+            nickname: nickname.trim() ? `${nickname.trim()} (Ardy)` : undefined,
+          });
+          onAdded();
+        } catch {
+          // If Ardy isn't active on this login, fall through to sibling discovery cleanly
+        }
+      }
 
       // Auto-discover sibling lines on the same WE or Orange account
       if (carrier === 'we' || carrier === 'orange') {
@@ -285,6 +308,7 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
               style={{ color: 'var(--brand-accent)' }}
             >
               {t('modals.addLine.kicker')}
+              {step >= 2 && !pendingImportPayload ? ` · ${t(`carriers.${carrier}`)}` : ''}
             </div>
             <h2 className="mt-0.5 text-xl font-extrabold tracking-tight">{stepTitle}</h2>
           </div>
@@ -465,39 +489,143 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
               )}
             </div>
           ) : step === 2 ? (
-            /* ── STEP 2: Line Type Picker ────────────────────────────────────── */
-            <div className="space-y-3">
-              {allowedLineTypes.map((lt) => {
-                const Icon = lt === 'mobile' ? Phone : lt === 'voice' ? PhoneCall : Wifi;
-                return (
-                  <button
-                    key={lt}
-                    type="button"
-                    onClick={() => handlePickLineType(lt)}
-                    className="flex w-full items-center gap-3.5 rounded-2xl p-4 text-start transition hover:shadow-sm cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-raised)',
-                      border: '1px solid var(--border-default)',
-                    }}
-                  >
-                    <div
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+            /* ── STEP 2: 2-Column Line Type Cards (matching Klue WE/Orange UI) ── */
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {carrier === 'we'
+                ? (
+                    [
+                      {
+                        key: 'we-home',
+                        title: t('lineTypes.landline'),
+                        desc: t('modals.addLine.weHomeDesc'),
+                        icon: <Router className="h-5 w-5" />,
+                        onClick: () => handlePickLineType('landline', false),
+                      },
+                      {
+                        key: 'we-onehome',
+                        title: t('modals.addLine.oneHomeTitle'),
+                        desc: t('modals.addLine.oneHomeDesc'),
+                        icon: <Home className="h-5 w-5" />,
+                        onClick: () => handlePickLineType('landline', true),
+                      },
+                      {
+                        key: 'we-ardy',
+                        title: t('modals.addLine.ardyTitle'),
+                        desc: t('modals.addLine.ardyDesc'),
+                        icon: <PhoneCall className="h-5 w-5" />,
+                        onClick: () => handlePickLineType('voice', false),
+                      },
+                      {
+                        key: 'we-mobile',
+                        title: t('modals.addLine.weMobileTitle'),
+                        desc: t('modals.addLine.weMobileDesc'),
+                        icon: <Smartphone className="h-5 w-5" />,
+                        onClick: () => handlePickLineType('mobile', false),
+                      },
+                      {
+                        key: 'we-air',
+                        title: 'WE Air',
+                        desc: t('modals.addLine.weAirDesc'),
+                        icon: <Wifi className="h-5 w-5" />,
+                        soon: true,
+                      },
+                      {
+                        key: 'we-gold',
+                        title: 'WE Gold',
+                        desc: t('modals.addLine.weGoldDesc'),
+                        icon: <Crown className="h-5 w-5" />,
+                        soon: true,
+                      },
+                    ] as Array<{
+                      key: string;
+                      title: string;
+                      desc: string;
+                      icon: React.ReactNode;
+                      onClick?: () => void;
+                      soon?: boolean;
+                    }>
+                  ).map((card) => (
+                    <button
+                      key={card.key}
+                      type="button"
+                      disabled={card.soon}
+                      onClick={card.onClick}
+                      className="flex items-start gap-3.5 rounded-2xl p-4 text-start transition hover:shadow-sm disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                       style={{
-                        backgroundColor: 'var(--brand-primary-subtle)',
-                        color: 'var(--brand-accent)',
+                        backgroundColor: 'var(--bg-raised)',
+                        border: '1px solid var(--border-default)',
                       }}
                     >
-                      <Icon className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <div className="text-sm font-bold">{t(`lineTypes.${lt}`)}</div>
-                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        {t(`modals.addLine.lineDesc_${lt}`)}
+                      <div
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                        style={{
+                          backgroundColor: card.soon
+                            ? 'var(--bg-hover)'
+                            : 'var(--brand-primary-subtle)',
+                          color: card.soon ? 'var(--text-muted)' : 'var(--brand-accent)',
+                        }}
+                      >
+                        {card.icon}
                       </div>
-                    </div>
-                  </button>
-                );
-              })}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold">{card.title}</span>
+                          {card.soon && (
+                            <span
+                              className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
+                              style={{
+                                backgroundColor: 'var(--bg-card)',
+                                border: '1px solid var(--border-default)',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              {t('modals.addLine.soonBadge')}
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className="mt-0.5 text-xs leading-relaxed"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {card.desc}
+                        </p>
+                      </div>
+                    </button>
+                  ))
+                : allowedLineTypes.map((lt) => {
+                    const Icon = lt === 'mobile' ? Smartphone : Router;
+                    return (
+                      <button
+                        key={lt}
+                        type="button"
+                        onClick={() => handlePickLineType(lt, false)}
+                        className="flex items-start gap-3.5 rounded-2xl p-4 text-start transition hover:shadow-sm cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--bg-raised)',
+                          border: '1px solid var(--border-default)',
+                        }}
+                      >
+                        <div
+                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                          style={{
+                            backgroundColor: 'var(--brand-primary-subtle)',
+                            color: 'var(--brand-accent)',
+                          }}
+                        >
+                          <Icon className="h-5 w-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold">{t(`lineTypes.${lt}`)}</div>
+                          <p
+                            className="mt-0.5 text-xs leading-relaxed"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {t(`modals.addLine.lineDesc_${lt}`)}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
             </div>
           ) : step === 3 ? (
             /* ── STEP 3: Sign In Form ────────────────────────────────────────── */
@@ -807,10 +935,13 @@ export function AddLineModal({ open, onClose, onAdded }: AddLineModalProps) {
               <button
                 type="button"
                 onClick={() => setStep(1)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
-                style={{ color: 'var(--text-secondary)' }}
+                className="rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-raised)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-default)',
+                }}
               >
-                <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
                 {t('modals.addLine.back')}
               </button>
             )}
