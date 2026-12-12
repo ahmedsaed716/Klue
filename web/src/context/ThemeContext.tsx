@@ -16,6 +16,8 @@ interface ThemeContextValue {
   setActiveCarrier: (carrier: Carrier | null) => void;
   clock: '24h' | '12h';
   setClock: (clock: '24h' | '12h') => void;
+  soundEnabled: boolean;
+  setSoundEnabled: (enabled: boolean) => void;
   lang: 'en' | 'ar';
   setLang: (lang: 'en' | 'ar') => void;
   toggleLang: () => void;
@@ -26,6 +28,7 @@ const BRAND_KEY = 'klue_portal_brand';
 const MODE_KEY = 'klue_portal_mode';
 const MATCH_CARRIER_KEY = 'klue_portal_match_carrier';
 const CLOCK_KEY = 'klue_portal_clock';
+const SOUND_KEY = 'klue_portal_sound';
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
@@ -66,6 +69,14 @@ function getInitialClock(): '24h' | '12h' {
   }
 }
 
+function getInitialSound(): boolean {
+  try {
+    return window.localStorage.getItem(SOUND_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { i18n } = useTranslation();
   const [brand, setBrandState] = useState<BrandTheme>(getInitialBrand);
@@ -73,6 +84,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [matchCarrier, setMatchCarrierState] = useState<boolean>(getInitialMatchCarrier);
   const [activeCarrier, setActiveCarrier] = useState<Carrier | null>(null);
   const [clock, setClockState] = useState<'24h' | '12h'>(getInitialClock);
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(getInitialSound);
   const [lang, setLangState] = useState<'en' | 'ar'>(
     i18n.language === 'ar' ? 'ar' : 'en',
   );
@@ -117,6 +129,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [clock]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(SOUND_KEY, String(soundEnabled));
+    } catch {
+      // ignore
+    }
+  }, [soundEnabled]);
+
+  useEffect(() => {
     if (i18n.language !== lang) {
       void i18n.changeLanguage(lang);
     }
@@ -129,6 +149,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const toggleMode = () => setModeState((prev) => (prev === 'light' ? 'dark' : 'light'));
   const setMatchCarrier = (next: boolean) => setMatchCarrierState(next);
   const setClock = (next: '24h' | '12h') => setClockState(next);
+  const setSoundEnabled = (next: boolean) => setSoundEnabledState(next);
   const setLang = (next: 'en' | 'ar') => setLangState(next);
   const toggleLang = () => setLangState((prev) => (prev === 'en' ? 'ar' : 'en'));
 
@@ -147,6 +168,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         setActiveCarrier,
         clock,
         setClock,
+        soundEnabled,
+        setSoundEnabled,
         lang,
         setLang,
         toggleLang,

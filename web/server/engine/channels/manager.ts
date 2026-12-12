@@ -54,7 +54,7 @@ export class ChannelsManager {
   private readonly getLang: () => 'en' | 'ar';
   private readonly getServerName: () => string;
   private readonly getLines: () => NormalizedLine[];
-  private readonly generatePdf: (lines: NormalizedLine[]) => Buffer;
+  private readonly generatePdf: (lines: NormalizedLine[]) => Promise<Buffer>;
   private readonly triggerRefresh: (lineIds: string[] | null) => void;
   private readonly answerCaptcha: (id: string, code: string) => boolean;
   private readonly isCaptchaModelLoaded: () => boolean;
@@ -67,7 +67,7 @@ export class ChannelsManager {
     getLang: () => 'en' | 'ar';
     getServerName: () => string;
     getLines: () => NormalizedLine[];
-    generatePdf: (lines: NormalizedLine[]) => Buffer;
+    generatePdf: (lines: NormalizedLine[]) => Promise<Buffer>;
     triggerRefresh: (lineIds: string[] | null) => void;
     answerCaptcha: (id: string, code: string) => boolean;
     isCaptchaModelLoaded: () => boolean;
@@ -283,7 +283,7 @@ export class ChannelsManager {
       const picked = pickLinesForFilter(allLines, chat.lines);
       if (picked.length === 0) continue;
       try {
-        await this.telegram.sendDailyReport(chat, picked, this.generatePdf(picked));
+        await this.telegram.sendDailyReport(chat, picked, await this.generatePdf(picked));
       } catch (err) {
         this.errors.Telegram = err instanceof Error ? err.message : 'Telegram report failed';
       }
@@ -303,7 +303,7 @@ export class ChannelsManager {
             picked,
             lang,
             serverName,
-            this.generatePdf(picked),
+            await this.generatePdf(picked),
           );
         } catch (err) {
           this.errors.Email = err instanceof Error ? err.message : 'Email report failed';
@@ -326,7 +326,7 @@ export class ChannelsManager {
           picked,
           lang,
           serverName,
-          this.generatePdf(picked),
+          await this.generatePdf(picked),
         );
       } catch (err) {
         this.errors[`Webhook:${hook.name}`] =

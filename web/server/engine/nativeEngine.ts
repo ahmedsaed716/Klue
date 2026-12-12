@@ -33,6 +33,8 @@ import { discoverOrangeOtherLines, fetchOrangeLine } from './carriers/orange.js'
 import { generateTelecomPdfReport } from './pdfReport.js';
 import { WeCaptchaOnnxSolver } from './captchaModel.js';
 import { ChannelsManager } from './channels/manager.js';
+import { PortalLogBuffer } from './logBuffer.js';
+import { buildKlueExport, unsealKlueExportPasswords } from './transfer.js';
 
 const CAPTCHA_WAIT_MS = 180_000;
 const SCHEDULER_TICK_MS = 60_000;
@@ -205,6 +207,7 @@ export class NativeTelecomEngine {
   public readonly events = new EventEmitter();
   public readonly captchaSolver: WeCaptchaOnnxSolver;
   public readonly channels: ChannelsManager;
+  public readonly logs = new PortalLogBuffer();
   private readonly db: PortalDb;
   private readonly fetcher: CarrierFetcher;
   private readonly startedAt = new Date().toISOString();
@@ -227,6 +230,13 @@ export class NativeTelecomEngine {
     this.fetcher = fetcher;
     this.captchaSolver = new WeCaptchaOnnxSolver();
     this.events.setMaxListeners(100);
+    this.logs.events.on('log', (entry) => {
+      this.events.emit('event', { type: 'log', entry });
+    });
+    this.logs.info(
+      'engine',
+      `Native telecom engine started (ONNX captcha solver: ${this.captchaSolver.isAvailable() ? 'ready' : 'unavailable'})`,
+    );
 
     this.channels = new ChannelsManager({
       db,
@@ -238,6 +248,7 @@ export class NativeTelecomEngine {
           this.db.getNativePrefs().serverName,
           lines,
           this.db.getNativePrefs().reportPeriod,
+          this.db.getNativePrefs().reportLang,
         ),
       triggerRefresh: (ids) => this.triggerRefresh(ids),
       answerCaptcha: (id, code) => this.answerCaptcha(id, code),
@@ -292,7 +303,15 @@ export class NativeTelecomEngine {
   private makeFetchContext(): CarrierFetchContext {
     return {
       solveCaptcha: this.captchaSolver.isAvailable()
-        ? (imageBuf: Buffer) => this.captchaSolver.solve(imageBuf)
+        ? async (imageBuf: Buffer) => {
+            const ans = await this.captchaSolver.solve(imageBuf);
+            if (ans) {
+              this.logs.debug('captcha::onnx', `Auto-solved WE captcha (${ans.length} chars)`);
+            } else {
+              this.logs.debug('captcha::onnx', 'Low confidence on WE captcha — rerolling');
+            }
+            return ans;
+          }
         : undefined,
       askCaptcha: (imageBuf: Buffer) => this.requestCaptcha(imageBuf),
     };
@@ -392,9 +411,17 @@ export class NativeTelecomEngine {
   public getLines(): TelecomLinesResponse {
     const prefs = this.db.getNativePrefs();
     const rows = this.db.listTelecomLines();
-    const lines = rows.map((r) =>
-      normalizeAccount(r.account, prefs.shared, this.refreshingIds),
+    const orderMap = new Map<Carrier, number>(
+      (prefs.shared.carrierOrder ?? ['we', 'vodafone', 'orange', 'etisalat']).map((c, i) => [c, i]),
     );
+    const lines = rows
+      .map((r) => normalizeAccount(r.account, prefs.shared, this.refreshingIds))
+      .sort((a, b) => {
+        const oa = orderMap.get(a.carrier) ?? 99;
+        const ob = orderMap.get(b.carrier) ?? 99;
+        if (oa !== ob) return oa - ob;
+        return a.displayName.localeCompare(b.displayName);
+      });
     return {
       connected: true,
       configured: true,
@@ -644,6 +671,10 @@ export class NativeTelecomEngine {
 
     this.refreshingIds.add(id);
     this.emitRefreshing();
+    this.logs.info(
+      `carrier::${entry.account.carrier}`,
+      `Refreshing ${entry.account.carrier.toUpperCase()} ${entry.account.number}...`,
+    );
 
     try {
       const signIn = entry.account.login ?? entry.account.number;
@@ -681,6 +712,11 @@ export class NativeTelecomEngine {
         stats,
       });
 
+      this.logs.info(
+        `carrier::${entry.account.carrier}`,
+        `Updated ${entry.account.number} (${usage.bundles.length} bundle(s), balance ${usage.balance_egp ?? '—'} EGP)`,
+      );
+
       await this.evaluateAndDispatchAlerts(id);
     } catch (err) {
       const fetchErr =
@@ -691,6 +727,10 @@ export class NativeTelecomEngine {
         fetchErr.type === 'captcha_blocked' && typeof fetchErr.detail === 'string'
           ? fetchErr.detail
           : null;
+      this.logs.error(
+        `carrier::${entry.account.carrier}`,
+        `Refresh failed for ${entry.account.number}: ${fetchErr.message}`,
+      );
       this.db.updateTelecomLineState(id, {
         lastError: fetchErr.toRaw(),
         lastAttempt: new Date().toISOString(),
@@ -771,6 +811,11 @@ export class NativeTelecomEngine {
       mainBundle: patch.mainBundle,
       alerts,
     });
+    if (ok && typeof patch.password === 'string' && patch.password.length > 0) {
+      this.db.updateTelecomPassword(id, patch.password);
+      this.logs.info('vault', `Updated encrypted carrier password for ${existing.account.number}`);
+      this.triggerRefresh([id]);
+    }
     if (ok && clearFired) {
       this.db.updateTelecomLineState(id, { fired: [] });
     }
@@ -923,73 +968,85 @@ export class NativeTelecomEngine {
     return { updated, defaults };
   }
 
-  public exportBackup(ids?: string[]) {
-    const idFilter = ids && ids.length > 0 ? new Set(ids) : null;
+  public exportBackup(opts?: { ids?: string[]; passphrase?: string | null }) {
+    const idFilter = opts?.ids && opts.ids.length > 0 ? new Set(opts.ids) : null;
     const rows = this.db
       .listTelecomLines()
       .filter(({ account }) => !idFilter || idFilter.has(account.id));
-    return {
-      format: 'klue-portal-backup',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      preferences: this.db.getNativePrefs(),
-      globalAlerts: this.getGlobalAlerts(),
-      groups: this.listGroups(),
-      channels: this.channels.getState(),
-      lines: rows.map(({ account }) => ({
-        id: account.id,
-        carrier: account.carrier,
-        line: account.line,
-        number: account.number,
-        login: account.login ?? null,
-        nickname: account.nickname ?? null,
-        owner_name: account.owner_name ?? null,
-        refresh: account.refresh ?? null,
-        archived: Boolean(account.archived),
-        main_bundle: account.main_bundle ?? null,
-        alerts: account.alerts,
-        usage: account.usage ?? null,
-        history: account.history ?? { bundles: {} },
-        stats: account.stats ?? { bundles: {} },
-        created_at: account.created_at,
-      })),
-    };
+    const accountsWithPasswords = rows.map(({ account }) => ({
+      account,
+      password: opts?.passphrase ? this.db.getTelecomPassword(account.id) : null,
+    }));
+    const exported = buildKlueExport({
+      accounts: accountsWithPasswords,
+      appVersion: 'native-1.0.0',
+      passphrase: opts?.passphrase ?? null,
+      extras: {
+        preferences: this.db.getNativePrefs(),
+        globalAlerts: this.getGlobalAlerts(),
+        groups: this.listGroups(),
+      },
+    });
+    this.logs.info(
+      'transfer',
+      `Exported ${exported.lines.length} line(s) (${exported.seal ? 'passphrase-sealed .klue' : 'unsealed .klue'})`,
+    );
+    return exported;
   }
 
-  public importBackup(payload: {
-    preferences?: Partial<NativePortalPrefs>;
-    globalAlerts?: Partial<GlobalAlertDefaults>;
-    groups?: LineGroup[];
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    lines?: Array<Record<string, any>>;
-    // Also accept Klue desktop's `accounts` export shape
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    accounts?: Array<Record<string, any>>;
-  }): { importedLines: number; mergedLines: number; importedGroups: number } {
+  public importBackup(
+    payload: {
+      format?: string;
+      seal?: { kdf: string; m_cost: number; t_cost: number; p_cost: number; salt: string };
+      preferences?: Partial<NativePortalPrefs>;
+      globalAlerts?: Partial<GlobalAlertDefaults>;
+      groups?: LineGroup[];
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      lines?: Array<Record<string, any>>;
+      // Also accept Klue desktop's `accounts` export shape
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      accounts?: Array<Record<string, any>>;
+    },
+    passphrase?: string | null,
+  ): { importedLines: number; mergedLines: number; importedGroups: number; restoredPasswords: number } {
     let importedLines = 0;
     let mergedLines = 0;
-
-    if (payload.preferences?.shared) {
-      this.updatePrefs({
-        refresh: payload.preferences.shared.refresh,
-        vatIncluded: payload.preferences.shared.vatIncluded,
-        consolidate: payload.preferences.shared.consolidate,
-      });
-    }
-    if (payload.globalAlerts) {
-      this.saveGlobalAlerts(payload.globalAlerts);
-    }
+    let restoredPasswords = 0;
 
     const items = Array.isArray(payload.lines)
       ? payload.lines
       : Array.isArray(payload.accounts)
         ? payload.accounts
         : [];
+
+    const unsealedPasswords = unsealKlueExportPasswords(
+      {
+        seal: payload.seal,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        lines: items as any,
+      },
+      passphrase,
+    );
+
+    if (payload.preferences?.shared) {
+      this.updatePrefs({
+        refresh: payload.preferences.shared.refresh,
+        vatIncluded: payload.preferences.shared.vatIncluded,
+        consolidate: payload.preferences.shared.consolidate,
+        carrierOrder: payload.preferences.shared.carrierOrder,
+      });
+    }
+    if (payload.globalAlerts) {
+      this.saveGlobalAlerts(payload.globalAlerts);
+    }
+
     const globalDefaults = this.getGlobalAlerts();
 
-    for (const item of items) {
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx];
       const lineType = item?.line ?? item?.lineType;
       if (!item?.carrier || !lineType || !item?.number) continue;
+      const decryptedPassword = unsealedPasswords[idx] ?? '';
       const existing = this.db.findTelecomLineByNumber(item.carrier, lineType, item.number);
       if (existing) {
         this.db.updateTelecomLineMeta(existing.id, {
@@ -999,6 +1056,10 @@ export class NativeTelecomEngine {
           mainBundle: item.main_bundle ?? undefined,
           alerts: item.alerts ?? undefined,
         });
+        if (decryptedPassword) {
+          this.db.updateTelecomPassword(existing.id, decryptedPassword);
+          restoredPasswords++;
+        }
         if (item.history || item.stats || item.usage) {
           this.db.updateTelecomLineState(existing.id, {
             usage: item.usage ?? undefined,
@@ -1016,12 +1077,13 @@ export class NativeTelecomEngine {
           login: item.login ?? null,
           nickname: item.nickname ?? null,
           ownerName: item.owner_name ?? null,
-          password: typeof item.password === 'string' ? item.password : '',
+          password: decryptedPassword,
           alerts: item.alerts ?? defaultAlertsForUsage(item.usage ?? null, globalDefaults),
           usage: item.usage ?? null,
           history: item.history ?? { bundles: {} },
           stats: item.stats ?? { bundles: {} },
         });
+        if (decryptedPassword) restoredPasswords++;
         importedLines++;
       }
     }
@@ -1043,8 +1105,12 @@ export class NativeTelecomEngine {
       this.saveGroups(current);
     }
 
+    this.logs.info(
+      'transfer',
+      `Imported ${importedLines} new, merged ${mergedLines} existing, restored ${restoredPasswords} password(s)`,
+    );
     this.bumpRev();
-    return { importedLines, mergedLines, importedGroups };
+    return { importedLines, mergedLines, importedGroups, restoredPasswords };
   }
 
   public getPrefs(): NativePortalPrefs {
@@ -1055,6 +1121,7 @@ export class NativeTelecomEngine {
     refresh?: RefreshEvery;
     vatIncluded?: boolean;
     consolidate?: boolean;
+    carrierOrder?: Carrier[];
     server?: {
       name?: string;
       lang?: 'en' | 'ar';
@@ -1063,10 +1130,27 @@ export class NativeTelecomEngine {
     };
   }): NativePortalPrefs {
     const curr = this.db.getNativePrefs();
+    const validCarriers: Carrier[] = ['we', 'vodafone', 'orange', 'etisalat'];
+    let carrierOrder = curr.shared.carrierOrder;
+    if (Array.isArray(patch.carrierOrder) && patch.carrierOrder.length > 0) {
+      const seen = new Set<Carrier>();
+      const cleaned: Carrier[] = [];
+      for (const c of patch.carrierOrder) {
+        if (validCarriers.includes(c) && !seen.has(c)) {
+          seen.add(c);
+          cleaned.push(c);
+        }
+      }
+      for (const c of validCarriers) {
+        if (!seen.has(c)) cleaned.push(c);
+      }
+      carrierOrder = cleaned;
+    }
     const next: NativePortalPrefs = {
       shared: {
         ...curr.shared,
         refresh: patch.refresh ?? curr.shared.refresh,
+        carrierOrder,
         vatIncluded:
           typeof patch.vatIncluded === 'boolean' ? patch.vatIncluded : curr.shared.vatIncluded,
         consolidate:
@@ -1083,9 +1167,14 @@ export class NativeTelecomEngine {
     return next;
   }
 
-  public generateReport(period?: ReportPeriod): Buffer {
+  public async generateReport(period?: ReportPeriod, lang?: 'en' | 'ar'): Promise<Buffer> {
     const prefs = this.db.getNativePrefs();
     const lines = this.getLines().lines;
-    return generateTelecomPdfReport(prefs.serverName, lines, period ?? prefs.reportPeriod);
+    return generateTelecomPdfReport(
+      prefs.serverName,
+      lines,
+      period ?? prefs.reportPeriod,
+      lang ?? prefs.reportLang,
+    );
   }
 }

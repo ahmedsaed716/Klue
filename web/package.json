@@ -16,6 +16,9 @@
     "test": "tsx --test server/__tests__/*.test.ts"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "@types/pdfkit": "^0.17.7",
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^12.2.0",
     "cookie-parser": "^1.4.7",
@@ -26,6 +29,7 @@
     "lucide-react": "^0.511.0",
     "nodemailer": "^10.6.6",
     "onnxruntime-node": "^1.31.1",
+    "pdfkit": "^0.21.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-i18next": "^15.5.2",

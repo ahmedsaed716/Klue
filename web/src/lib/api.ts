@@ -2,11 +2,13 @@ import type {
   AddLinePayload,
   AuthConfigResponse,
   AuthUser,
+  Carrier,
   ChannelsConfigResponse,
   DiscoveredLine,
   EmailConfig,
   GlobalAlertDefaults,
   LineGroup,
+  LogEntry,
   Permission,
   PortalUserRecord,
   RefreshEvery,
@@ -227,32 +229,57 @@ export const api = {
       },
     ),
 
-  // Backup Export / Import
-  exportBackup: async (ids?: string[]) => {
+  // Live Debug Console Logs
+  getLogs: (limit = 300) => request<{ logs: LogEntry[] }>(`/api/telecom/logs?limit=${limit}`),
+  clearLogs: () => request<void>('/api/telecom/logs', { method: 'DELETE' }),
+
+  // Backup Export / Import (supports passphrase-sealed .klue files!)
+  exportBackup: async (opts?: { ids?: string[]; passphrase?: string } | string[]) => {
     const token = getStoredToken();
-    const query = ids && ids.length > 0 ? `?ids=${encodeURIComponent(ids.join(','))}` : '';
-    const res = await fetch(`/api/telecom/export${query}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    const ids = Array.isArray(opts) ? opts : opts?.ids;
+    const passphrase = Array.isArray(opts) ? undefined : opts?.passphrase;
+    const res = await fetch('/api/telecom/export', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        ids: ids && ids.length > 0 ? ids : undefined,
+        passphrase: passphrase || undefined,
+      }),
     });
-    if (!res.ok) throw new ApiError(`Export failed (HTTP ${res.status})`, res.status);
+    if (!res.ok) {
+      let msg = `Export failed (HTTP ${res.status})`;
+      try {
+        const err = await res.json();
+        if (err?.error) msg = err.error;
+      } catch {
+        // ignore
+      }
+      throw new ApiError(msg, res.status);
+    }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `klue-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `klue-export-${new Date().toISOString().slice(0, 10)}.klue`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   },
-  importBackup: (payload: unknown) =>
-    request<{ ok: boolean; importedLines: number; mergedLines: number; importedGroups: number }>(
-      '/api/telecom/import',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
+  importBackup: (payload: unknown, passphrase?: string) =>
+    request<{
+      ok: boolean;
+      importedLines: number;
+      mergedLines: number;
+      importedGroups: number;
+      restoredPasswords?: number;
+    }>('/api/telecom/import', {
+      method: 'POST',
+      body: JSON.stringify(passphrase !== undefined ? { payload, passphrase } : payload),
+    }),
 
   // Settings
   getSettings: () => request<TelecomSettingsResponse>('/api/telecom/settings'),
@@ -268,6 +295,7 @@ export const api = {
     refresh?: RefreshEvery;
     vatIncluded?: boolean;
     consolidate?: boolean;
+    carrierOrder?: Carrier[];
     server?: {
       name?: string;
       lang?: 'en' | 'ar';

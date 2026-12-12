@@ -35,6 +35,7 @@ import { AddLineModal } from '../components/modals/AddLineModal';
 import { EditLineModal } from '../components/modals/EditLineModal';
 import { DeleteLineModal } from '../components/modals/DeleteLineModal';
 import { LineAlertsModal } from '../components/modals/LineAlertsModal';
+import { CarrierLogo } from '../components/CarrierLogo';
 
 interface DashboardPageProps {
   linesData: TelecomLinesResponse | null;
@@ -42,13 +43,6 @@ interface DashboardPageProps {
   loading: boolean;
   onReload: () => Promise<void>;
 }
-
-const CARRIER_BADGE: Record<Carrier, { bg: string; label: string; shape: string }> = {
-  we: { bg: '#6D28D9', label: 'we', shape: 'rounded-full' },
-  vodafone: { bg: '#E60000', label: 'VF', shape: 'rounded-full' },
-  orange: { bg: '#FF7900', label: 'orange', shape: 'rounded-lg' },
-  etisalat: { bg: '#16A34A', label: 'e&', shape: 'rounded-lg' },
-};
 
 function daysUntilRenewal(iso: string | null): number | null {
   if (!iso) return null;
@@ -639,7 +633,6 @@ export function DashboardPage({
       ) : (
         <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {visibleLines.map((line) => {
-            const badge = CARRIER_BADGE[line.carrier];
             const quota = line.mainQuota;
             const unitLabel = quota ? t(`units.${quota.unit}`, { defaultValue: quota.unit }) : '';
             const renewDays = daysUntilRenewal(line.renewsAt);
@@ -683,12 +676,7 @@ export function DashboardPage({
                 {/* Top Row: Carrier icon + Name/Number + subtle hover actions */}
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center text-[11px] font-extrabold text-white shadow-xs ${badge.shape}`}
-                      style={{ backgroundColor: badge.bg }}
-                    >
-                      {badge.label}
-                    </div>
+                    <CarrierLogo carrier={line.carrier} size="md" />
                     <div className="min-w-0">
                       <div className="truncate text-sm font-bold leading-snug">
                         {line.displayName}

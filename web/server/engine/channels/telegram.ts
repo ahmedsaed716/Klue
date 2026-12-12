@@ -83,7 +83,7 @@ export interface TelegramBotHooks {
   getLang: () => 'en' | 'ar';
   getServerName: () => string;
   getLines: () => NormalizedLine[];
-  generatePdf: (lines: NormalizedLine[]) => Buffer;
+  generatePdf: (lines: NormalizedLine[]) => Promise<Buffer>;
   triggerRefresh: (lineIds: string[] | null) => void;
   answerCaptcha: (captchaId: string, code: string) => boolean;
   onStatus: (error: string | null) => void;
@@ -278,7 +278,7 @@ export class TelegramBotRunner {
     }
 
     if (text === '/report') {
-      const pdf = this.hooks.generatePdf(visibleLines);
+      const pdf = await this.hooks.generatePdf(visibleLines);
       await this.sendDocument(
         token,
         chatId,

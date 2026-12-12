@@ -34,13 +34,14 @@ import { AddLineModal } from '../components/modals/AddLineModal';
 import { EditLineModal } from '../components/modals/EditLineModal';
 import { DeleteLineModal } from '../components/modals/DeleteLineModal';
 import { LineAlertsModal } from '../components/modals/LineAlertsModal';
+import { CarrierLogo } from '../components/CarrierLogo';
 
 interface LineDetailPageProps {
   linesData: TelecomLinesResponse | null;
   onReload: () => Promise<void>;
 }
 
-type UsageViewTab = 'cycle' | 'hourly' | 'months';
+type UsageViewTab = 'cycle' | 'hourly' | 'cycles' | 'months';
 
 function formatSpeedKbps(kbps: number | null | undefined): string {
   if (!kbps || kbps <= 0) return '—';
@@ -181,6 +182,7 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
     const hist = line.usageHistory[activeBundle.key];
     const dailyPoints = hist?.daily ?? [];
     const hourlyPoints = hist?.hourly ?? [];
+    const cyclePoints = hist?.cycles ?? [];
     const monthlyPoints = hist?.monthly ?? [];
 
     let perDay = hist?.avgPerDay ?? null;
@@ -205,7 +207,9 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
         ? dailyPoints.map((p) => ({ label: p.date.slice(5), value: p.used }))
         : usageTab === 'hourly'
           ? hourlyPoints.map((p) => ({ label: `${p.date.slice(5)} ${p.label}`, value: p.used }))
-          : monthlyPoints.map((p) => ({ label: p.month, value: p.used }));
+          : usageTab === 'cycles'
+            ? cyclePoints.map((p) => ({ label: p.label, value: p.used }))
+            : monthlyPoints.map((p) => ({ label: p.month, value: p.used }));
 
     return {
       perDay,
@@ -352,20 +356,23 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
 
       {/* Header Row */}
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div
-            className="text-[11px] font-bold uppercase tracking-wider"
-            style={{ color: 'var(--brand-accent)' }}
-          >
-            {t(`lineTypes.${line.lineType}`)} · {t(`carriers.${line.carrier}`)}
+        <div className="flex items-start gap-3.5">
+          <CarrierLogo carrier={line.carrier} size="lg" />
+          <div>
+            <div
+              className="text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--brand-accent)' }}
+            >
+              {t(`lineTypes.${line.lineType}`)} · {t(`carriers.${line.carrier}`)}
+            </div>
+            <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight">{line.displayName}</h1>
+            <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+              {line.ownerName ? `${t('lineDetail.registeredTo', { name: line.ownerName })} · ` : ''}
+              <span dir="ltr" className="font-mono">
+                {line.prettyNumber}
+              </span>
+            </p>
           </div>
-          <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight">{line.displayName}</h1>
-          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-            {line.ownerName ? `${t('lineDetail.registeredTo', { name: line.ownerName })} · ` : ''}
-            <span dir="ltr" className="font-mono">
-              {line.prettyNumber}
-            </span>
-          </p>
         </div>
 
         <div className="flex items-center gap-2">
@@ -924,6 +931,7 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               [
                 ['cycle', t('lineDetail.thisCycle')],
                 ['hourly', t('analytics.hourlyView')],
+                ['cycles', t('lineDetail.cycles')],
                 ['months', t('lineDetail.months')],
               ] as const
             ).map(([key, label]) => {

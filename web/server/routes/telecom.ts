@@ -28,6 +28,7 @@ import {
 } from '../normalizer.js';
 import { CarrierFetchError } from '../engine/http.js';
 import type { NativeTelecomEngine } from '../engine/nativeEngine.js';
+import { TransferError } from '../engine/transfer.js';
 
 interface RawKlueServerSettings {
   name: string;
@@ -536,8 +537,10 @@ export function createTelecomRouter(
           ? (req.query.period as ReportPeriod)
           : undefined;
 
+      const lang = req.query.lang === 'ar' || req.query.lang === 'en' ? req.query.lang : undefined;
+
       if (isNative && nativeEngine) {
-        const pdf = nativeEngine.generateReport(period);
+        const pdf = await nativeEngine.generateReport(period, lang);
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', 'attachment; filename="klue-report.pdf"');
         res.setHeader('Cache-Control', 'no-store');
@@ -602,7 +605,10 @@ export function createTelecomRouter(
         writeEvent({ type: 'refreshing', ids: snap.refreshing, all: snap.refreshingAll });
 
         const onEvent = (evt: Record<string, unknown>) => {
-          if ((evt.type === 'captcha' || evt.type === 'captcha_done') && !canManage) {
+          if (
+            (evt.type === 'captcha' || evt.type === 'captcha_done' || evt.type === 'log') &&
+            !canManage
+          ) {
             return;
           }
           writeEvent(evt);
@@ -875,6 +881,7 @@ export function createTelecomRouter(
           refresh: req.body?.refresh,
           vatIncluded: req.body?.vatIncluded,
           consolidate: req.body?.consolidate,
+          carrierOrder: req.body?.carrierOrder,
           server: req.body?.server,
         });
         res.json({ ok: true });
@@ -1174,7 +1181,18 @@ export function createTelecomRouter(
     },
   );
 
-  // ── JSON Backup Export / Import ─────────────────────────────────────────────
+  // ── Live Debug Console Logs ─────────────────────────────────────────────────
+  router.get('/logs', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
+    const limit = Math.min(500, Math.max(10, Number(req.query.limit) || 300));
+    res.json({ logs: isNative && nativeEngine ? nativeEngine.logs.list(limit) : [] });
+  });
+
+  router.delete('/logs', requireAuth(), requirePermission('telecom_manage'), (_req, res) => {
+    if (isNative && nativeEngine) nativeEngine.logs.clear();
+    res.status(204).end();
+  });
+
+  // ── .klue / JSON Export & Import (Argon2id + XChaCha20-Poly1305 compatible) ─
   router.get('/export', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
     if (!isNative || !nativeEngine) {
       res.status(400).json({ error: 'Backup export requires native engine mode' });
@@ -1185,13 +1203,40 @@ export function createTelecomRouter(
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const backup = nativeEngine.exportBackup(ids.length > 0 ? ids : undefined);
+    const backup = nativeEngine.exportBackup({ ids: ids.length > 0 ? ids : undefined });
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="klue-backup-${new Date().toISOString().slice(0, 10)}.json"`,
+      `attachment; filename="klue-export-${new Date().toISOString().slice(0, 10)}.klue"`,
     );
     res.send(JSON.stringify(backup, null, 2));
+  });
+
+  router.post('/export', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Backup export requires native engine mode' });
+      return;
+    }
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]) : undefined;
+    const passphrase =
+      typeof req.body?.passphrase === 'string' && req.body.passphrase.length > 0
+        ? req.body.passphrase
+        : null;
+    try {
+      const backup = nativeEngine.exportBackup({ ids, passphrase });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="klue-export-${new Date().toISOString().slice(0, 10)}.klue"`,
+      );
+      res.send(JSON.stringify(backup));
+    } catch (err) {
+      if (err instanceof TransferError) {
+        res.status(400).json({ error: err.message, code: err.code });
+        return;
+      }
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Export failed' });
+    }
   });
 
   router.post('/import', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
@@ -1199,8 +1244,20 @@ export function createTelecomRouter(
       res.status(400).json({ error: 'Backup import requires native engine mode' });
       return;
     }
-    const result = nativeEngine.importBackup(req.body ?? {});
-    res.json({ ok: true, ...result });
+    const body = req.body ?? {};
+    const payload =
+      body && typeof body.payload === 'object' && body.payload !== null ? body.payload : body;
+    const passphrase = typeof body.passphrase === 'string' ? body.passphrase : null;
+    try {
+      const result = nativeEngine.importBackup(payload, passphrase);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      if (err instanceof TransferError) {
+        res.status(400).json({ error: err.message, code: err.code });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Import failed' });
+    }
   });
 
   return router;

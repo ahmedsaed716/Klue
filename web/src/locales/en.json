@@ -176,6 +176,9 @@
       "title": "Edit Line Settings",
       "nickname": "Nickname",
       "nicknamePlaceholder": "Leave empty to use owner name or number",
+      "useOwnerName": "Use owner name",
+      "changePassword": "Change carrier password (optional)",
+      "changePasswordPlaceholder": "Leave blank to keep existing saved password",
       "refreshInterval": "Refresh Interval",
       "refreshDefault": "Follow server default ({{value}})",
       "mainBundle": "Main Quota Bundle",
@@ -242,6 +245,7 @@
       "alerts": "Alerts",
       "channels": "Channels",
       "data": "Data",
+      "console": "Console",
       "server": "Server"
     },
     "preferences": {
@@ -270,6 +274,7 @@
       "consolidate": "Consolidate related bundles",
       "consolidateHint": "Combine add-ons, rollovers, and gifts into the main bundle progress bar.",
       "consolidateHelp": "Together shows add-ons, rollovers and gifts in the bundle they add to, in a brighter shade on its bar, and alerts on what they add up to. Bundles for social apps stay on their own.",
+      "carrierOrder": "Carrier display order",
       "reportPeriod": "Report Period",
       "periodCycle": "Current Billing Cycle",
       "periodWeek": "Last 7 Days",
@@ -293,7 +298,9 @@
       "matchCarrierHelp": "Match carrier recolors the app to each carrier's colors as you switch line tabs.",
       "language": "Interface Language",
       "languageLabel": "Language",
-      "timeFormat": "Time format"
+      "timeFormat": "Time format",
+      "alertSounds": "Alert sounds",
+      "alertSoundsHelp": "Play Klue alert audio when low-quota or renewal notifications arrive."
     },
     "globalAlerts": {
       "header": "Alerts for all numbers",
@@ -315,7 +322,30 @@
       "pickExport": "Choose numbers to export",
       "selectAll": "Select all",
       "clearAll": "Clear all",
-      "exportNow": "Download JSON"
+      "exportNow": "Download .klue",
+      "passphraseLabel": "Encrypt passwords with passphrase (optional)",
+      "passphrasePlaceholder": "At least 8 characters to include carrier passwords",
+      "passphraseHelp": "Seals each carrier password using Argon2id + XChaCha20-Poly1305 (compatible with Klue Desktop). Leave empty to export without passwords.",
+      "passphraseTooShort": "Passphrase must be at least 8 characters.",
+      "unlockTitle": "Unlock Encrypted .klue File",
+      "unlockBody": "This .klue export contains passphrase-sealed carrier passwords. Enter the passphrase used when exporting it:",
+      "unlockPlaceholder": "Enter export passphrase...",
+      "unlockBtn": "Unlock & Import",
+      "archivedHeader": "Archived numbers",
+      "noArchived": "No archived numbers.",
+      "restore": "Restore",
+      "confirmRemove": "Click again to remove"
+    },
+    "console": {
+      "title": "Live Debug Console",
+      "follow": "Follow",
+      "copy": "Copy",
+      "clear": "Clear",
+      "all": "All",
+      "warnings": "Warnings",
+      "errors": "Errors",
+      "searchPlaceholder": "Filter logs...",
+      "empty": "Nothing logged yet."
     },
     "users": {
       "title": "Access Control & Users",
@@ -450,6 +480,7 @@
     "afterQuota": "After the quota",
     "usage": "Usage",
     "thisCycle": "This cycle",
+    "cycles": "Cycles",
     "months": "Months",
     "notEnoughGraphTitle": "Not enough refreshes for a graph yet",
     "notEnoughGraphBody": "Klue saves what's left at every refresh and draws the graph after a few hours of them. Until then, the figures below are estimates from what this cycle has used so far.",

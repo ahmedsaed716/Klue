@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
+  ArchiveRestore,
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
   Bell,
   CheckCircle2,
   Cpu,
@@ -17,12 +20,15 @@ import {
   Server,
   Shield,
   SlidersHorizontal,
+  Terminal,
   Trash2,
   Upload,
   Users,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
+  Carrier,
   GlobalAlertDefaults,
   LeadUnit,
   Permission,
@@ -38,6 +44,8 @@ import { useTheme } from '../context/ThemeContext';
 import { api } from '../lib/api';
 import { formatBytes, formatDateTime } from '../lib/format';
 import { ChannelsSection } from '../components/settings/ChannelsSection';
+import { ConsolePanel } from '../components/settings/ConsolePanel';
+import { CarrierLogo } from '../components/CarrierLogo';
 
 interface SettingsPageProps {
   linesData?: TelecomLinesResponse | null;
@@ -45,7 +53,7 @@ interface SettingsPageProps {
   onReload: () => Promise<void>;
 }
 
-type SettingsTab = 'general' | 'alerts' | 'channels' | 'data' | 'server';
+type SettingsTab = 'general' | 'alerts' | 'channels' | 'data' | 'console' | 'server';
 
 function ToggleSwitch({
   checked,
@@ -92,6 +100,8 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
     setMatchCarrier,
     clock,
     setClock,
+    soundEnabled,
+    setSoundEnabled,
     lang,
     setLang,
   } = useTheme();
@@ -111,6 +121,7 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
   const [refreshEvery, setRefreshEvery] = useState<RefreshEvery>('1h');
   const [vatIncluded, setVatIncluded] = useState(false);
   const [consolidate, setConsolidate] = useState(true);
+  const [carrierOrder, setCarrierOrder] = useState<Carrier[]>(['we', 'vodafone', 'orange', 'etisalat']);
   const [reportPeriod, setReportPeriod] = useState<ReportPeriod>('cycle');
   const [serverLang, setServerLang] = useState<'en' | 'ar'>('en');
   const [dailyAt, setDailyAt] = useState('21:30');
@@ -131,9 +142,15 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
   const [applyingAlerts, setApplyingAlerts] = useState(false);
   const [alertsMsg, setAlertsMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Data tab (selective export + import, Screenshot 6)
+  // Data tab (selective passphrase-sealed .klue export + import + archived manager)
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [selectedExportIds, setSelectedExportIds] = useState<string[]>([]);
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [pendingImportPayload, setPendingImportPayload] = useState<unknown | null>(null);
+  const [importPassphrase, setImportPassphrase] = useState('');
+  const [importPassError, setImportPassError] = useState<string | null>(null);
+  const [confirmRemoveArchivedId, setConfirmRemoveArchivedId] = useState<string | null>(null);
   const [dataMsg, setDataMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Users management (Server tab)
@@ -157,6 +174,9 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
       setRefreshEvery(data.shared.refresh);
       setVatIncluded(data.shared.vatIncluded);
       setConsolidate(data.shared.consolidate);
+      if (Array.isArray(data.shared.carrierOrder) && data.shared.carrierOrder.length > 0) {
+        setCarrierOrder(data.shared.carrierOrder);
+      }
       if (data.server) {
         setReportPeriod(data.server.report.period);
         setServerLang(data.server.lang);
@@ -192,6 +212,7 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
     refresh?: RefreshEvery;
     vatIncluded?: boolean;
     consolidate?: boolean;
+    carrierOrder?: Carrier[];
     clock?: '24h' | '12h';
     lang?: 'en' | 'ar';
     period?: ReportPeriod;
@@ -205,6 +226,7 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
         refresh: patch.refresh ?? refreshEvery,
         vatIncluded: patch.vatIncluded ?? vatIncluded,
         consolidate: patch.consolidate ?? consolidate,
+        carrierOrder: patch.carrierOrder ?? carrierOrder,
         server: {
           lang: patch.lang ?? serverLang,
           clock: patch.clock ?? clock,
@@ -224,6 +246,15 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
     } finally {
       setSavingPrefs(false);
     }
+  };
+
+  const moveCarrier = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= carrierOrder.length) return;
+    const next = [...carrierOrder];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    setCarrierOrder(next);
+    void persistPreferences({ carrierOrder: next });
   };
 
   const updateGlobalAlerts = async (next: GlobalAlertDefaults) => {
@@ -257,15 +288,13 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
     }
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const finishImport = async (parsed: unknown, passphrase?: string) => {
     setDataMsg(null);
+    setImportPassError(null);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      const res = await api.importBackup(parsed);
+      const res = await api.importBackup(parsed, passphrase);
+      setPendingImportPayload(null);
+      setImportPassphrase('');
       setDataMsg({
         ok: true,
         text: t('settings.backup.importedMsg', {
@@ -276,11 +305,55 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
       });
       await onReload();
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to import numbers file';
+      if (passphrase !== undefined) {
+        setImportPassError(msg);
+      } else {
+        setDataMsg({ ok: false, text: msg });
+      }
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setDataMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { seal?: unknown; lines?: Array<{ password?: string }> };
+      const hasSealedPasswords =
+        Boolean(parsed?.seal) &&
+        Array.isArray(parsed?.lines) &&
+        parsed.lines.some((l) => Boolean(l?.password));
+      if (hasSealedPasswords) {
+        setPendingImportPayload(parsed);
+        setImportPassphrase('');
+        setImportPassError(null);
+        return;
+      }
+      await finishImport(parsed);
+    } catch (err) {
       setDataMsg({
         ok: false,
-        text: err instanceof Error ? err.message : 'Failed to import numbers file',
+        text: err instanceof Error ? err.message : 'Failed to read export file',
       });
     }
+  };
+
+  const handleRestoreArchived = async (id: string) => {
+    await api.updateLine(id, { archived: false });
+    await onReload();
+  };
+
+  const handleRemoveArchived = async (id: string) => {
+    if (confirmRemoveArchivedId !== id) {
+      setConfirmRemoveArchivedId(id);
+      return;
+    }
+    await api.deleteLine(id);
+    setConfirmRemoveArchivedId(null);
+    await onReload();
   };
 
   const handleSaveConnection = async (e: React.FormEvent) => {
@@ -359,6 +432,9 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
           { id: 'alerts' as const, label: t('settings.tabs.alerts'), icon: <Bell className="h-4 w-4" /> },
           { id: 'channels' as const, label: t('settings.tabs.channels'), icon: <Send className="h-4 w-4" /> },
           { id: 'data' as const, label: t('settings.tabs.data'), icon: <ArrowLeftRight className="h-4 w-4" /> },
+          ...(canManage
+            ? [{ id: 'console' as const, label: t('settings.tabs.console'), icon: <Terminal className="h-4 w-4" /> }]
+            : []),
         ]
       : []),
     { id: 'server', label: t('settings.tabs.server'), icon: <Server className="h-4 w-4" /> },
@@ -748,6 +824,66 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
                 </p>
               </div>
 
+              {/* Notification Sound Toggle */}
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex items-center gap-2.5">
+                  <Volume2 className="h-4 w-4" style={{ color: 'var(--brand-accent)' }} />
+                  <div>
+                    <div className="text-xs font-semibold">{t('settings.appearance.alertSounds')}</div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {t('settings.appearance.alertSoundsHelp')}
+                    </p>
+                  </div>
+                </div>
+                <ToggleSwitch checked={soundEnabled} onChange={setSoundEnabled} />
+              </div>
+
+              {/* Carrier Display Order */}
+              <div>
+                <label className="mb-2 block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  {t('settings.preferences.carrierOrder')}
+                </label>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {carrierOrder.map((c, idx) => (
+                    <div
+                      key={c}
+                      className="flex items-center justify-between rounded-xl px-3 py-2 text-xs"
+                      style={{
+                        backgroundColor: 'var(--bg-raised)',
+                        border: '1px solid var(--border-default)',
+                      }}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <CarrierLogo carrier={c} size="sm" />
+                        <span className="font-semibold">{t(`carriers.${c}`)}</span>
+                      </div>
+                      {canManage && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveCarrier(idx, -1)}
+                            className="rounded p-1 transition hover:opacity-80 disabled:opacity-30 cursor-pointer"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === carrierOrder.length - 1}
+                            onClick={() => moveCarrier(idx, 1)}
+                            className="rounded p-1 transition hover:opacity-80 disabled:opacity-30 cursor-pointer"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
               {prefsMsg && (
                 <div
                   className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium"
@@ -1102,11 +1238,88 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
                     {t('settings.data.importBtn')}
                     <input
                       type="file"
-                      accept="application/json,.json"
+                      accept=".klue,application/json,.json"
                       onChange={handleImportFile}
                       className="hidden"
                     />
                   </label>
+                )}
+              </div>
+
+              {/* Archived Numbers Manager */}
+              <div className="space-y-3 pt-2">
+                <div
+                  className="border-b pb-2 text-[11px] font-bold uppercase tracking-wider"
+                  style={{
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {t('settings.data.archivedHeader')}
+                </div>
+                {allLines.filter((l) => l.archived).length === 0 ? (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {t('settings.data.noArchived')}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {allLines
+                      .filter((l) => l.archived)
+                      .map((l) => (
+                        <div
+                          key={l.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs"
+                          style={{
+                            backgroundColor: 'var(--bg-raised)',
+                            border: '1px solid var(--border-default)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <CarrierLogo carrier={l.carrier} size="sm" />
+                            <div className="min-w-0">
+                              <div className="truncate font-bold">{l.displayName}</div>
+                              <div
+                                className="font-mono text-[11px]"
+                                dir="ltr"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {l.prettyNumber}
+                              </div>
+                            </div>
+                          </div>
+                          {canManage && (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleRestoreArchived(l.id)}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--brand-primary)',
+                                  color: 'var(--brand-primary-fg)',
+                                }}
+                              >
+                                <ArchiveRestore className="h-3.5 w-3.5" />
+                                {t('settings.data.restore')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveArchived(l.id)}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                                style={{
+                                  backgroundColor: 'var(--status-danger-bg)',
+                                  color: 'var(--status-danger)',
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {confirmRemoveArchivedId === l.id
+                                  ? t('settings.data.confirmRemove')
+                                  : t('card.delete')}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                  </div>
                 )}
               </div>
 
@@ -1130,6 +1343,9 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
               )}
             </div>
           )}
+
+          {/* ── 4b. LIVE DEBUG CONSOLE TAB ──────────────────────────────────── */}
+          {activeTab === 'console' && isNative && canManage && <ConsolePanel />}
 
           {/* ── 5. SERVER, REPORTS & USERS TAB ───────────────────────────────── */}
           {activeTab === 'server' && (
@@ -1645,10 +1861,45 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
                 )}
               </div>
 
+              {/* Optional Passphrase to seal carrier passwords inside .klue */}
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Lock className="h-3.5 w-3.5" style={{ color: 'var(--brand-accent)' }} />
+                  <span>{t('settings.data.passphraseLabel')}</span>
+                </label>
+                <input
+                  type="password"
+                  value={exportPassphrase}
+                  onChange={(e) => {
+                    setExportPassphrase(e.target.value);
+                    setExportError(null);
+                  }}
+                  placeholder={t('settings.data.passphrasePlaceholder')}
+                  className="w-full rounded-lg px-3 py-2 text-xs outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {t('settings.data.passphraseHelp')}
+                </p>
+                {exportError && (
+                  <p className="text-xs font-medium" style={{ color: 'var(--status-danger)' }}>
+                    {exportError}
+                  </p>
+                )}
+              </div>
+
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setExportModalOpen(false)}
+                  onClick={() => {
+                    setExportModalOpen(false);
+                    setExportPassphrase('');
+                    setExportError(null);
+                  }}
                   className="rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
                   style={{
                     backgroundColor: 'var(--bg-raised)',
@@ -1659,13 +1910,25 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    void api.exportBackup(
-                      selectedExportIds.length > 0 && selectedExportIds.length < allLines.length
-                        ? selectedExportIds
-                        : undefined,
-                    );
-                    setExportModalOpen(false);
+                  onClick={async () => {
+                    if (exportPassphrase.length > 0 && exportPassphrase.length < 8) {
+                      setExportError(t('settings.data.passphraseTooShort'));
+                      return;
+                    }
+                    try {
+                      await api.exportBackup({
+                        ids:
+                          selectedExportIds.length > 0 && selectedExportIds.length < allLines.length
+                            ? selectedExportIds
+                            : undefined,
+                        passphrase: exportPassphrase || undefined,
+                      });
+                      setExportPassphrase('');
+                      setExportError(null);
+                      setExportModalOpen(false);
+                    } catch (err) {
+                      setExportError(err instanceof Error ? err.message : 'Export failed');
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
                   style={{
@@ -1678,6 +1941,97 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Passphrase Unlock Modal for Sealed .klue Imports */}
+      {Boolean(pendingImportPayload) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]">
+          <div
+            className="w-full max-w-md rounded-2xl shadow-2xl"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              border: '1px solid var(--border-default)',
+            }}
+          >
+            <div
+              className="flex items-center justify-between px-5 py-4"
+              style={{ borderBottom: '1px solid var(--border-default)' }}
+            >
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4" style={{ color: 'var(--brand-accent)' }} />
+                <h3 className="text-base font-bold">{t('settings.data.unlockTitle')}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingImportPayload(null)}
+                className="rounded-lg p-1.5 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void finishImport(pendingImportPayload, importPassphrase);
+              }}
+              className="space-y-4 p-5"
+            >
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {t('settings.data.unlockBody')}
+              </p>
+              <input
+                type="password"
+                required
+                autoFocus
+                value={importPassphrase}
+                onChange={(e) => setImportPassphrase(e.target.value)}
+                placeholder={t('settings.data.unlockPlaceholder')}
+                className="w-full rounded-lg px-3 py-2 text-sm outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              {importPassError && (
+                <div
+                  className="rounded-lg px-3 py-2 text-xs font-medium"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    color: 'var(--status-danger)',
+                  }}
+                >
+                  {importPassError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingImportPayload(null)}
+                  className="rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-raised)',
+                    border: '1px solid var(--border-default)',
+                  }}
+                >
+                  {t('modals.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--brand-primary)',
+                    color: 'var(--brand-primary-fg)',
+                  }}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t('settings.data.unlockBtn')}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -4,6 +4,7 @@ import type {
   BundleState,
   BundleUsageHistory,
   Carrier,
+  CycleUsagePoint,
   DailyUsagePoint,
   HistorySamplePoint,
   HourlyUsagePoint,
@@ -444,6 +445,58 @@ function buildUsageHistory(
         used: round3(monthTotals.get(month) ?? 0),
       }));
 
+    // Build billing cycle comparison points from stats.renewals + current cycle
+    const renewalsSet = new Set<string>();
+    for (const key of partKeys) {
+      const rens = statsBundles[key]?.renewals;
+      if (Array.isArray(rens)) {
+        for (const r of rens as Array<[number, number] | string>) {
+          if (Array.isArray(r) && typeof r[0] === 'number' && Number.isFinite(r[0])) {
+            renewalsSet.add(new Date(r[0] * 1000).toISOString().slice(0, 10));
+          } else if (typeof r === 'string' && r.length >= 10) {
+            renewalsSet.add(r.slice(0, 10));
+          }
+        }
+      }
+    }
+    const renewals = Array.from(renewalsSet).sort();
+    const cycles: CycleUsagePoint[] = [];
+    if (sortedDates.length > 0) {
+      const boundaries = [
+        sortedDates[0],
+        ...renewals.filter((r) => r > sortedDates[0]),
+        '9999-99-99',
+      ];
+      for (let i = 0; i < boundaries.length - 1; i++) {
+        const start = boundaries[i];
+        const end = boundaries[i + 1];
+        let used = 0;
+        let lastDay = start;
+        for (const d of sortedDates) {
+          if (d >= start && d < end) {
+            used = round3(used + (dayTotals.get(d) ?? 0));
+            lastDay = d;
+          }
+        }
+        if (used > 0 || i === boundaries.length - 2) {
+          const isCurrent = i === boundaries.length - 2;
+          cycles.push({
+            label: isCurrent ? 'Current' : start.slice(5),
+            startDate: start,
+            endDate: isCurrent ? (account.usage?.renews_at?.slice(0, 10) ?? lastDay) : end,
+            used: isCurrent && used === 0 && bundle.used > 0 ? round3(bundle.used) : used,
+          });
+        }
+      }
+    } else if (bundle.used > 0) {
+      cycles.push({
+        label: 'Current',
+        startDate: account.usage?.subscribed_at?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+        endDate: account.usage?.renews_at?.slice(0, 10) ?? '',
+        used: round3(bundle.used),
+      });
+    }
+
     // Estimate average daily burn & run-out date
     const { avgPerDay, estimatedRunsOutAt } = estimateRunOut(account, bundle, daily);
 
@@ -454,6 +507,7 @@ function buildUsageHistory(
       unit: bundle.unit,
       daily,
       hourly,
+      cycles: cycles.slice(-12),
       monthly,
       samples: samples.slice(-120),
       avgPerDay,
@@ -666,7 +720,17 @@ export function normalizeSyncResponse(sync: RawKlueSync): TelecomLinesResponse {
     consolidate: sync.settings?.consolidate ?? true,
   };
   const refreshingSet = new Set(sync.refreshing ?? []);
-  const lines = (sync.accounts ?? []).map((acc) => normalizeAccount(acc, settings, refreshingSet));
+  const orderMap = new Map<Carrier, number>(
+    settings.carrierOrder.map((c, idx) => [c, idx]),
+  );
+  const lines = (sync.accounts ?? [])
+    .map((acc) => normalizeAccount(acc, settings, refreshingSet))
+    .sort((a, b) => {
+      const oa = orderMap.get(a.carrier) ?? 99;
+      const ob = orderMap.get(b.carrier) ?? 99;
+      if (oa !== ob) return oa - ob;
+      return a.displayName.localeCompare(b.displayName);
+    });
 
   return {
     connected: true,

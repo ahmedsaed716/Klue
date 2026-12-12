@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, Bell, Loader2, Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, Bell, Eye, EyeOff, KeyRound, Loader2, Plus, Trash2, X } from 'lucide-react';
 import type {
   BundleAlertPref,
   LeadUnit,
@@ -65,6 +65,8 @@ export function EditLineModal({
   const [refresh, setRefresh] = useState<RefreshEvery | ''>('');
   const [mainBundle, setMainBundle] = useState('');
   const [archived, setArchived] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [alerts, setAlerts] = useState<LineAlertPrefs>({
     bundles: {},
     renewal: { enabled: true, value: 3, unit: 'days' },
@@ -79,6 +81,8 @@ export function EditLineModal({
       setRefresh(line.refreshInterval ?? '');
       setMainBundle(line.mainBundleKey ?? '');
       setArchived(line.archived);
+      setNewPassword('');
+      setShowPassword(false);
       setAlerts(buildInitialAlerts(line));
       setError(null);
     }
@@ -141,6 +145,7 @@ export function EditLineModal({
         reminderOn: cleanAlerts.renewal.enabled,
         alerts: cleanAlerts,
         archived,
+        ...(newPassword.length > 0 ? { password: newPassword } : {}),
       });
       onSaved();
       onClose();
@@ -182,9 +187,21 @@ export function EditLineModal({
 
         <form onSubmit={handleSubmit} className="flex-1 space-y-4 overflow-y-auto p-5">
           <div>
-            <label className="mb-1 block text-xs font-semibold">
-              {t('modals.editLine.nickname')}
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold">
+                {t('modals.editLine.nickname')}
+              </label>
+              {line.ownerName && (
+                <button
+                  type="button"
+                  onClick={() => setNickname(line.ownerName ?? '')}
+                  className="text-[11px] font-semibold underline cursor-pointer"
+                  style={{ color: 'var(--brand-accent)' }}
+                >
+                  {t('modals.editLine.useOwnerName')}
+                </button>
+              )}
+            </div>
             <input
               type="text"
               value={nickname}
@@ -197,6 +214,36 @@ export function EditLineModal({
                 color: 'var(--text-primary)',
               }}
             />
+          </div>
+
+          {/* Optional In-Place Carrier Password Update */}
+          <div>
+            <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+              <KeyRound className="h-3.5 w-3.5" style={{ color: 'var(--brand-accent)' }} />
+              <span>{t('modals.editLine.changePassword')}</span>
+            </label>
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder={t('modals.editLine.changePasswordPlaceholder')}
+                className="w-full rounded-lg px-3 py-2 pe-10 text-sm outline-none"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                className="absolute inset-y-0 end-0 flex items-center px-3 cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -553,6 +553,19 @@ export class PortalDb {
     return true;
   }
 
+  public updateTelecomPassword(id: string, password: string): boolean {
+    const existing = this.getTelecomLine(id);
+    if (!existing) return false;
+    if (!this.config.masterEncryptionKey) {
+      throw new Error('MASTER_ENCRYPTION_KEY must be configured to store carrier passwords');
+    }
+    const passwordEnc = password ? encryptSecret(password, this.config.masterEncryptionKey) : '';
+    const res = this.sqlite
+      .prepare('UPDATE telecom_lines SET password_enc = ? WHERE id = ?')
+      .run(passwordEnc, id);
+    return res.changes > 0;
+  }
+
   public deleteTelecomLine(id: string): boolean {
     const res = this.sqlite.prepare('DELETE FROM telecom_lines WHERE id = ?').run(id);
     return res.changes > 0;

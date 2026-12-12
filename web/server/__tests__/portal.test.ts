@@ -710,15 +710,23 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
       assert.equal(linesJson.lines[0].mainQuota.remaining, 72);
       assert.equal(linesJson.lines[0].usageHistory['home-internet'].daily[0].used, 8);
 
-      // Generate native PDF report
-      const pdfRes = await fetch(`${base}/api/telecom/report`, {
+      // Generate native PDF report (PDFKit graphical report)
+      const pdfRes = await fetch(`${base}/api/telecom/report?lang=en`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       assert.equal(pdfRes.status, 200);
       assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
-      const pdfText = await pdfRes.text();
-      assert.ok(pdfText.startsWith('%PDF-1.4'));
-      assert.ok(pdfText.includes('Office Line'));
+      const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
+      assert.ok(pdfBuf.subarray(0, 5).toString('latin1').startsWith('%PDF-'));
+      assert.ok(pdfBuf.length > 1000, 'Expected rich PDFKit report bytes');
+
+      // Also verify Arabic PDF generation succeeds cleanly
+      const pdfArRes = await fetch(`${base}/api/telecom/report?lang=ar`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(pdfArRes.status, 200);
+      const pdfArBuf = Buffer.from(await pdfArRes.arrayBuffer());
+      assert.ok(pdfArBuf.subarray(0, 5).toString('latin1').startsWith('%PDF-'));
     } finally {
       instance.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -995,34 +1003,72 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
       assert.equal(applyJson.ok, true);
       assert.equal(applyJson.updated, 1);
 
-      // 8. Selective JSON Backup Export & Import Roundtrip
-      const exportRes = await fetch(
-        `${base}/api/telecom/export?ids=${encodeURIComponent(lineId)}`,
-        { headers: authHeaders },
-      );
-      assert.equal(exportRes.status, 200);
-      const backupPayload = (await exportRes.json()) as {
+      // 8. Passphrase-Sealed .klue Export & Import (Argon2id + XChaCha20-Poly1305)
+      const sealedRes = await fetch(`${base}/api/telecom/export`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ ids: [lineId], passphrase: 'my-strong-passphrase' }),
+      });
+      assert.equal(sealedRes.status, 200);
+      const sealedBackup = (await sealedRes.json()) as {
+        format: string;
         version: number;
-        lines: unknown[];
+        seal: { kdf: string };
+        lines: Array<{ password?: string }>;
         groups: unknown[];
       };
-      assert.equal(backupPayload.version, 1);
-      assert.equal(backupPayload.lines.length, 1);
-      assert.equal(backupPayload.groups.length, 1);
+      assert.equal(sealedBackup.format, 'klue-export');
+      assert.equal(sealedBackup.version, 1);
+      assert.equal(sealedBackup.seal.kdf, 'argon2id');
+      assert.equal(sealedBackup.lines.length, 1);
+      assert.ok(sealedBackup.lines[0].password && sealedBackup.lines[0].password !== 'carrier-password');
 
+      // Importing sealed .klue with WRONG passphrase must fail cleanly (400)
+      const wrongPassRes = await fetch(`${base}/api/telecom/import`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ payload: sealedBackup, passphrase: 'wrong-passphrase' }),
+      });
+      assert.equal(wrongPassRes.status, 400);
+
+      // Importing sealed .klue with CORRECT passphrase decrypts & restores password
       const importRes = await fetch(`${base}/api/telecom/import`, {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify(backupPayload),
+        body: JSON.stringify({ payload: sealedBackup, passphrase: 'my-strong-passphrase' }),
       });
       assert.equal(importRes.status, 200);
       const importSummary = (await importRes.json()) as {
         ok: boolean;
         mergedLines: number;
-        importedGroups: number;
+        restoredPasswords: number;
       };
       assert.equal(importSummary.ok, true);
       assert.equal(importSummary.mergedLines, 1);
+      assert.equal(importSummary.restoredPasswords, 1);
+      assert.equal(instance.db.getTelecomPassword(lineId), 'carrier-password');
+
+      // 9. In-place password update & Live Debug Console Logs & Carrier order
+      const pwUpdateRes = await fetch(`${base}/api/telecom/lines/${encodeURIComponent(lineId)}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({ password: 'rotated-carrier-pw' }),
+      });
+      assert.equal(pwUpdateRes.status, 200);
+      assert.equal(instance.db.getTelecomPassword(lineId), 'rotated-carrier-pw');
+
+      const orderRes = await fetch(`${base}/api/telecom/settings/preferences`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ carrierOrder: ['orange', 'vodafone', 'we', 'etisalat'] }),
+      });
+      assert.equal(orderRes.status, 200);
+
+      const logsRes = await fetch(`${base}/api/telecom/logs`, { headers: authHeaders });
+      assert.equal(logsRes.status, 200);
+      const logsJson = (await logsRes.json()) as { logs: Array<{ target: string; message: string }> };
+      assert.ok(logsJson.logs.length >= 2);
+      assert.ok(logsJson.logs.some((l) => l.target === 'transfer'));
     } finally {
       instance.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

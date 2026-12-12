@@ -114,6 +114,13 @@ export interface MonthlyUsagePoint {
   used: number;
 }
 
+export interface CycleUsagePoint {
+  label: string;
+  startDate: string;
+  endDate: string;
+  used: number;
+}
+
 export interface HistorySamplePoint {
   at: string;
   remaining: number;
@@ -127,6 +134,7 @@ export interface BundleUsageHistory {
   unit: Unit;
   daily: DailyUsagePoint[];
   hourly: HourlyUsagePoint[];
+  cycles: CycleUsagePoint[];
   monthly: MonthlyUsagePoint[];
   samples: HistorySamplePoint[];
   avgPerDay: number | null;
@@ -327,6 +335,17 @@ export interface UpdateLinePayload {
   mainBundle?: string | null;
   reminderOn?: boolean;
   alerts?: LineAlertPrefs;
+  password?: string;
+}
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface LogEntry {
+  id: number;
+  at: string;
+  level: LogLevel;
+  target: string;
+  message: string;
 }
 
 // ── Notification Channels (Telegram, Email SMTP, Webhooks) ───────────────────

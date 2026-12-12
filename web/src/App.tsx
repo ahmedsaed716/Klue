@@ -7,7 +7,7 @@ import type {
   TelecomLinesResponse,
   TelecomStatusResponse,
 } from '../shared/types';
-import { ThemeProvider } from './context/ThemeContext';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { api } from './lib/api';
 import { Layout } from './components/Layout';
@@ -20,6 +20,7 @@ import { LoginPage } from './pages/LoginPage';
 
 function PortalShell() {
   const { t } = useTranslation();
+  const { soundEnabled } = useTheme();
   const { user, loading: authLoading, canView, canManage, logout } = useAuth();
 
   const [linesData, setLinesData] = useState<TelecomLinesResponse | null>(null);
@@ -87,6 +88,16 @@ function PortalShell() {
               : t('card.renewalSoonBadge'),
           );
           setTimeout(() => setToast(null), 6000);
+          if (soundEnabled) {
+            try {
+              const audio = new Audio(
+                kind === 'quota_low' ? '/sounds/negative.wav' : '/sounds/notification.wav',
+              );
+              void audio.play().catch(() => {});
+            } catch {
+              // ignore autoplay restrictions
+            }
+          }
         }
         void loadAll();
       } else if (type === 'status') {
@@ -107,7 +118,7 @@ function PortalShell() {
     });
 
     return () => closeSse();
-  }, [user, canView, canManage, loadAll, t]);
+  }, [user, canView, canManage, loadAll, t, soundEnabled]);
 
   const handleCaptchaResolved = useCallback((id: string) => {
     setCaptchas((prev) => prev.filter((c) => c.id !== id));
