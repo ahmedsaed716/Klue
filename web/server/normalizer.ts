@@ -687,6 +687,7 @@ export function normalizeAccount(
     paymentKind,
     status: usage?.info?.status ?? null,
     since: usage?.info?.since ?? null,
+    validUntil: usage?.info?.valid_until ?? null,
     balanceEgp,
     owedEgp,
     renewalEgp,

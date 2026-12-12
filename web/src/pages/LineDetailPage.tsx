@@ -55,6 +55,18 @@ function formatSpeedKbps(kbps: number | null | undefined): string {
   return `${Math.round(kbps)} Kbps`;
 }
 
+function formatRateAmount(
+  value: number,
+  unit: string,
+  unitLabel: string,
+  mbLabel: string,
+): string {
+  if (unit === 'gb' && value > 0 && value < 1) {
+    return `${Math.round(value * 1024)} ${mbLabel}`;
+  }
+  return `${formatNumber(value)} ${unitLabel}`;
+}
+
 function formatCountdown(iso: string | null, t: (k: string, o?: Record<string, unknown>) => string): string | null {
   if (!iso) return null;
   const diffMs = Date.parse(iso) - Date.now();
@@ -131,8 +143,15 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const allLines = linesData?.lines ?? [];
-  const activeLines = useMemo(() => allLines.filter((l) => !l.archived), [allLines]);
   const line = useMemo(() => allLines.find((l) => l.id === id) ?? null, [allLines, id]);
+  // Show sibling lines for the current carrier in the top switcher strip (matching Klue)
+  const switcherLines = useMemo(
+    () =>
+      allLines.filter(
+        (l) => !l.archived && (!line || l.carrier === line.carrier),
+      ),
+    [allLines, line],
+  );
   const vatIncluded = Boolean(linesData?.settings.vatIncluded);
 
   // Sync Match-Carrier theme overlay with currently viewed line
@@ -401,7 +420,7 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
           {t('nav.dashboard')}
         </button>
 
-        {activeLines.map((item) => {
+        {switcherLines.map((item) => {
           const isCurrent = item.id === line.id;
           return (
             <button
@@ -460,7 +479,10 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
             </div>
             <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight">{line.displayName}</h1>
             <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-              {line.ownerName ? `${t('lineDetail.registeredTo', { name: line.ownerName })} · ` : ''}
+              {t('lineDetail.registeredTo', {
+                name: line.ownerName || t('lineDetail.notProvidedByCarrier'),
+              })}{' '}
+              ·{' '}
               <span dir="ltr" className="font-mono">
                 {line.prettyNumber}
               </span>
@@ -588,11 +610,17 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
             <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold">{pkgDisplay || '—'}</h2>
-                {line.speed && (
+                {line.speed ? (
                   <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                     {t('lineDetail.upToSpeed', { speed: formatSpeedKbps(line.speed.downKbps) })}
                   </p>
-                )}
+                ) : mainQuota &&
+                  (lang === 'ar' && mainQuota.nameAr ? mainQuota.nameAr : mainQuota.name) !==
+                    pkgDisplay ? (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {lang === 'ar' && mainQuota.nameAr ? mainQuota.nameAr : mainQuota.name}
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -961,35 +989,47 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
             <div>
               <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.type')}</div>
               <div className="mt-0.5 font-semibold capitalize">
-                {line.paymentKind ? t(`lineDetail.${line.paymentKind}`, { defaultValue: line.paymentKind }) : '—'}
-              </div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.status')}</div>
-              <div className="mt-0.5 font-semibold">{line.status || 'Active'}</div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.since')}</div>
-              <div className="mt-0.5 font-semibold">
-                {line.since ? formatDate(line.since, lang) : '—'}
-              </div>
-            </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.speed')}</div>
-              <div className="mt-0.5 font-semibold" dir="ltr">
-                {line.speed
-                  ? `${formatSpeedKbps(line.speed.downKbps)} down${
-                      line.speed.upKbps ? `, ${formatSpeedKbps(line.speed.upKbps)} up` : ''
-                    }`
+                {line.paymentKind
+                  ? t(`lineDetail.${line.paymentKind}`, { defaultValue: line.paymentKind })
                   : '—'}
               </div>
             </div>
-            <div>
-              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.afterQuota')}</div>
-              <div className="mt-0.5 font-semibold" dir="ltr">
-                {line.speed?.throttledKbps ? formatSpeedKbps(line.speed.throttledKbps) : '—'}
+            {line.status && (
+              <div>
+                <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.status')}</div>
+                <div className="mt-0.5 font-semibold">{line.status}</div>
               </div>
-            </div>
+            )}
+            {line.since && (
+              <div>
+                <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.since')}</div>
+                <div className="mt-0.5 font-semibold">{formatDate(line.since, lang)}</div>
+              </div>
+            )}
+            {line.validUntil && (
+              <div>
+                <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.validUntil')}</div>
+                <div className="mt-0.5 font-semibold">{formatDate(line.validUntil, lang)}</div>
+              </div>
+            )}
+            {line.speed && (
+              <div>
+                <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.speed')}</div>
+                <div className="mt-0.5 font-semibold" dir="ltr">
+                  {`${formatSpeedKbps(line.speed.downKbps)} down${
+                    line.speed.upKbps ? `, ${formatSpeedKbps(line.speed.upKbps)} up` : ''
+                  }`}
+                </div>
+              </div>
+            )}
+            {line.speed?.throttledKbps && (
+              <div>
+                <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.afterQuota')}</div>
+                <div className="mt-0.5 font-semibold" dir="ltr">
+                  {formatSpeedKbps(line.speed.throttledKbps)}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -1083,25 +1123,34 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
           </div>
         </div>
 
-        {/* 4-Column Rate Row ABOVE Graph (TODAY | PER DAY | PER HOUR | AT THIS RATE) */}
+        {/* Rate Row ABOVE Graph (TODAY if recorded | PER DAY | PER HOUR w/ smart MB | AT THIS RATE) */}
         {usageMetrics && (
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <div>
-              <div
-                className="text-[11px] font-bold uppercase tracking-wider"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                {t('lineDetail.todayLabel')}
+          <div
+            className={`grid grid-cols-2 gap-4 ${
+              usageMetrics.todayUsed !== null ? 'lg:grid-cols-4' : 'sm:grid-cols-3'
+            }`}
+          >
+            {usageMetrics.todayUsed !== null && (
+              <div>
+                <div
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t('lineDetail.todayLabel')}
+                </div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums">
+                  {formatRateAmount(
+                    usageMetrics.todayUsed,
+                    mainQuota?.unit ?? 'gb',
+                    unitLabel,
+                    t('units.mb'),
+                  )}
+                </div>
+                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {t('lineDetail.soFar')}
+                </div>
               </div>
-              <div className="mt-1 text-xl font-extrabold tabular-nums">
-                {usageMetrics.todayUsed !== null
-                  ? `${formatNumber(usageMetrics.todayUsed)} ${unitLabel}`
-                  : '—'}
-              </div>
-              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {t('lineDetail.soFar')}
-              </div>
-            </div>
+            )}
 
             <div>
               <div
@@ -1112,7 +1161,12 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               </div>
               <div className="mt-1 text-xl font-extrabold tabular-nums">
                 {usageMetrics.perDay !== null
-                  ? `${formatNumber(usageMetrics.perDay)} ${unitLabel}`
+                  ? formatRateAmount(
+                      usageMetrics.perDay,
+                      mainQuota?.unit ?? 'gb',
+                      unitLabel,
+                      t('units.mb'),
+                    )
                   : '—'}
               </div>
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -1131,7 +1185,12 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               </div>
               <div className="mt-1 text-xl font-extrabold tabular-nums">
                 {usageMetrics.perHour !== null
-                  ? `${formatNumber(usageMetrics.perHour)} ${unitLabel}`
+                  ? formatRateAmount(
+                      usageMetrics.perHour,
+                      mainQuota?.unit ?? 'gb',
+                      unitLabel,
+                      t('units.mb'),
+                    )
                   : '—'}
               </div>
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>

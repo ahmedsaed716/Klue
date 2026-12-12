@@ -194,6 +194,7 @@ export interface NormalizedLine {
   paymentKind: 'prepaid' | 'postpaid' | null;
   status: string | null;
   since: string | null;
+  validUntil: string | null;
   balanceEgp: number | null;
   owedEgp: number | null;
   renewalEgp: number | null;
