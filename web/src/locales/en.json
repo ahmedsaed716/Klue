@@ -470,9 +470,17 @@
     "addLinesCardTitle": "Add lines",
     "pickLinesHere": "Pick the lines to see here",
     "tabName": "Group Name (e.g. HQ, Branches)",
+    "groupNameLabel": "Group name",
+    "groupNamePlaceholder": "e.g. Office, Branches, Home",
+    "deleteGroupNote": "Removes this tab from Home. Its lines stay in Klue.",
     "pickLines": "Select lines for this group",
-    "createTab": "Create Group",
-    "deleteTab": "Delete Group"
+    "linesOnTabTitle": "Lines on this tab",
+    "linesOnTabSubtitle": "Switch on the lines to glance at here, from any carrier. A line shows its main bundle; switch on its other bundles to give each a card too.",
+    "otherBundlesCount": "Other bundles ({{count}})",
+    "pinnedOnTab": "on tab",
+    "done": "Done",
+    "createTab": "New group",
+    "deleteTab": "Delete group"
   },
   "bundleKinds": {
     "data": "Data",

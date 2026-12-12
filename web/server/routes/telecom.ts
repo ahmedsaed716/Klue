@@ -1115,11 +1115,14 @@ export function createTelecomRouter(
     }
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const lineIds = Array.isArray(req.body?.lineIds) ? (req.body.lineIds as string[]) : [];
+    const extraBundles = Array.isArray(req.body?.extraBundles)
+      ? (req.body.extraBundles as Array<{ lineId: string; bundleKey: string }>)
+      : [];
     if (!name) {
       res.status(400).json({ error: 'Group name is required' });
       return;
     }
-    res.status(201).json({ group: nativeEngine.createGroup(name, lineIds) });
+    res.status(201).json({ group: nativeEngine.createGroup(name, lineIds, extraBundles) });
   });
 
   router.patch('/groups/:id', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
@@ -1130,6 +1133,9 @@ export function createTelecomRouter(
     const updated = nativeEngine.updateGroup(String(req.params.id), {
       name: typeof req.body?.name === 'string' ? req.body.name : undefined,
       lineIds: Array.isArray(req.body?.lineIds) ? (req.body.lineIds as string[]) : undefined,
+      extraBundles: Array.isArray(req.body?.extraBundles)
+        ? (req.body.extraBundles as Array<{ lineId: string; bundleKey: string }>)
+        : undefined,
     });
     if (!updated) {
       res.status(404).json({ error: 'Group not found' });

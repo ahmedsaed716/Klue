@@ -417,10 +417,16 @@ export interface ChannelsConfigResponse {
 
 // ── Custom Home Groups / Tabs ────────────────────────────────────────────────
 
+export interface GroupPinnedBundle {
+  lineId: string;
+  bundleKey: string;
+}
+
 export interface LineGroup {
   id: string;
   name: string;
   lineIds: string[];
+  extraBundles?: GroupPinnedBundle[];
 }
 
 // ── Linked-Line Auto-Discovery ───────────────────────────────────────────────

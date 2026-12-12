@@ -7,6 +7,7 @@ import type {
   DiscoveredLine,
   EmailConfig,
   GlobalAlertDefaults,
+  GroupPinnedBundle,
   LineGroup,
   LogEntry,
   Permission,
@@ -202,12 +203,15 @@ export const api = {
 
   // Custom Home Groups / Tabs
   listGroups: () => request<{ groups: LineGroup[] }>('/api/telecom/groups'),
-  createGroup: (name: string, lineIds: string[]) =>
+  createGroup: (name: string, lineIds: string[], extraBundles?: GroupPinnedBundle[]) =>
     request<{ group: LineGroup }>('/api/telecom/groups', {
       method: 'POST',
-      body: JSON.stringify({ name, lineIds }),
+      body: JSON.stringify({ name, lineIds, extraBundles }),
     }),
-  updateGroup: (id: string, patch: { name?: string; lineIds?: string[] }) =>
+  updateGroup: (
+    id: string,
+    patch: { name?: string; lineIds?: string[]; extraBundles?: GroupPinnedBundle[] },
+  ) =>
     request<{ group: LineGroup }>(`/api/telecom/groups/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(patch),

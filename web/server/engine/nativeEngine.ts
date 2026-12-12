@@ -831,6 +831,7 @@ export class NativeTelecomEngine {
       const cleaned = groups.map((g) => ({
         ...g,
         lineIds: g.lineIds.filter((lid) => lid !== id),
+        extraBundles: (g.extraBundles ?? []).filter((b) => b.lineId !== id),
       }));
       this.saveGroups(cleaned);
       this.bumpRev();
@@ -855,12 +856,35 @@ export class NativeTelecomEngine {
     this.db.setSetting(GROUPS_SETTINGS_KEY, JSON.stringify(groups), false);
   }
 
-  public createGroup(name: string, lineIds: string[]): LineGroup {
+  private sanitizeExtraBundles(
+    raw?: Array<{ lineId?: unknown; bundleKey?: unknown }>,
+  ): Array<{ lineId: string; bundleKey: string }> {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: Array<{ lineId: string; bundleKey: string }> = [];
+    for (const item of raw) {
+      const lineId = typeof item?.lineId === 'string' ? item.lineId.trim() : '';
+      const bundleKey = typeof item?.bundleKey === 'string' ? item.bundleKey.trim() : '';
+      if (!lineId || !bundleKey) continue;
+      const k = `${lineId}::${bundleKey}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ lineId, bundleKey });
+    }
+    return out;
+  }
+
+  public createGroup(
+    name: string,
+    lineIds: string[],
+    extraBundles?: Array<{ lineId: string; bundleKey: string }>,
+  ): LineGroup {
     const groups = this.listGroups();
     const group: LineGroup = {
       id: crypto.randomUUID().slice(0, 8),
       name: name.trim() || 'Group',
       lineIds: Array.from(new Set(lineIds)),
+      extraBundles: this.sanitizeExtraBundles(extraBundles),
     };
     groups.push(group);
     this.saveGroups(groups);
@@ -868,7 +892,14 @@ export class NativeTelecomEngine {
     return group;
   }
 
-  public updateGroup(id: string, patch: { name?: string; lineIds?: string[] }): LineGroup | null {
+  public updateGroup(
+    id: string,
+    patch: {
+      name?: string;
+      lineIds?: string[];
+      extraBundles?: Array<{ lineId: string; bundleKey: string }>;
+    },
+  ): LineGroup | null {
     const groups = this.listGroups();
     const idx = groups.findIndex((g) => g.id === id);
     if (idx === -1) return null;
@@ -876,6 +907,10 @@ export class NativeTelecomEngine {
       ...groups[idx],
       name: patch.name !== undefined ? patch.name.trim() || groups[idx].name : groups[idx].name,
       lineIds: patch.lineIds !== undefined ? Array.from(new Set(patch.lineIds)) : groups[idx].lineIds,
+      extraBundles:
+        patch.extraBundles !== undefined
+          ? this.sanitizeExtraBundles(patch.extraBundles)
+          : (groups[idx].extraBundles ?? []),
     };
     this.saveGroups(groups);
     this.bumpRev();
@@ -1098,6 +1133,7 @@ export class NativeTelecomEngine {
             id: g.id || crypto.randomUUID().slice(0, 8),
             name: g.name,
             lineIds: g.lineIds,
+            extraBundles: this.sanitizeExtraBundles(g.extraBundles),
           });
           importedGroups++;
         }

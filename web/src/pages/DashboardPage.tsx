@@ -15,14 +15,14 @@ import {
   Search,
   Server,
   Signal,
-  Trash2,
   Wifi,
   WifiOff,
-  X,
 } from 'lucide-react';
 import type {
   Carrier,
+  GroupPinnedBundle,
   LineGroup,
+  NormalizedBundle,
   NormalizedLine,
   TelecomLinesResponse,
   TelecomStatusResponse,
@@ -35,6 +35,8 @@ import { AddLineModal } from '../components/modals/AddLineModal';
 import { EditLineModal } from '../components/modals/EditLineModal';
 import { DeleteLineModal } from '../components/modals/DeleteLineModal';
 import { LineAlertsModal } from '../components/modals/LineAlertsModal';
+import { EditGroupModal } from '../components/modals/EditGroupModal';
+import { GroupLinesModal } from '../components/modals/GroupLinesModal';
 import { CarrierLogo } from '../components/CarrierLogo';
 
 interface DashboardPageProps {
@@ -73,12 +75,11 @@ export function DashboardPage({
   const [alertsLine, setAlertsLine] = useState<NormalizedLine | null>(null);
   const [deletingLine, setDeletingLine] = useState<NormalizedLine | null>(null);
 
-  // Custom Home Groups (create + edit existing group lines/name + delete)
+  // Custom Home Groups (separate Edit group modal + Lines on this tab modal)
   const [groups, setGroups] = useState<LineGroup[]>([]);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [groupModalMode, setGroupModalMode] = useState<'create' | 'edit' | null>(null);
-  const [groupFormName, setGroupFormName] = useState('');
-  const [groupFormLineIds, setGroupFormLineIds] = useState<string[]>([]);
+  const [groupLinesOpen, setGroupLinesOpen] = useState(false);
   const [savingGroup, setSavingGroup] = useState(false);
 
   const loadGroups = async () => {
@@ -115,11 +116,9 @@ export function DashboardPage({
     [groups, activeGroupId],
   );
 
-  const visibleLines = useMemo(() => {
+  const visibleCards = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const allowedIds = activeGroup ? new Set(activeGroup.lineIds) : null;
-    return allLines.filter((l) => {
-      if (allowedIds && !allowedIds.has(l.id)) return false;
+    const matchesSearchAndCarrier = (l: NormalizedLine, extraBundleName?: string) => {
       if (!showArchived && l.archived) return false;
       if (carrierFilter !== 'all' && l.carrier !== carrierFilter) return false;
       if (!q) return true;
@@ -128,36 +127,64 @@ export function DashboardPage({
         l.number.toLowerCase().includes(q) ||
         l.prettyNumber.toLowerCase().includes(q) ||
         (l.packageName ?? '').toLowerCase().includes(q) ||
-        (l.packageNameAr ?? '').toLowerCase().includes(q)
+        (l.packageNameAr ?? '').toLowerCase().includes(q) ||
+        (extraBundleName ?? '').toLowerCase().includes(q)
       );
-    });
+    };
+
+    const cards: Array<{
+      cardKey: string;
+      line: NormalizedLine;
+      quota: NormalizedBundle | null;
+      isExtraBundle: boolean;
+    }> = [];
+
+    if (!activeGroup) {
+      for (const l of allLines) {
+        if (!matchesSearchAndCarrier(l)) continue;
+        cards.push({ cardKey: l.id, line: l, quota: l.mainQuota, isExtraBundle: false });
+      }
+      return cards;
+    }
+
+    const byId = new Map(allLines.map((l) => [l.id, l]));
+    for (const lid of activeGroup.lineIds) {
+      const l = byId.get(lid);
+      if (!l || !matchesSearchAndCarrier(l)) continue;
+      cards.push({ cardKey: l.id, line: l, quota: l.mainQuota, isExtraBundle: false });
+    }
+    for (const extra of activeGroup.extraBundles ?? []) {
+      const l = byId.get(extra.lineId);
+      if (!l) continue;
+      const b = l.bundles.find((o) => o.key === extra.bundleKey);
+      if (!b) continue;
+      if (!matchesSearchAndCarrier(l, `${b.name} ${b.nameAr ?? ''}`)) continue;
+      cards.push({
+        cardKey: `${l.id}::${b.key}`,
+        line: l,
+        quota: b,
+        isExtraBundle: true,
+      });
+    }
+    return cards;
   }, [allLines, activeGroup, showArchived, carrierFilter, search]);
 
   const openCreateGroupModal = () => {
-    setGroupFormName('');
-    setGroupFormLineIds([]);
     setGroupModalMode('create');
   };
 
-  const openEditGroupModal = (group: LineGroup) => {
-    setGroupFormName(group.name);
-    setGroupFormLineIds(group.lineIds);
+  const openEditGroupModal = () => {
     setGroupModalMode('edit');
   };
 
-  const handleSaveGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!groupFormName.trim()) return;
+  const handleSaveGroupName = async (name: string) => {
     setSavingGroup(true);
     setActionError(null);
     try {
       if (groupModalMode === 'edit' && activeGroup) {
-        await api.updateGroup(activeGroup.id, {
-          name: groupFormName.trim(),
-          lineIds: groupFormLineIds,
-        });
+        await api.updateGroup(activeGroup.id, { name });
       } else {
-        const { group: created } = await api.createGroup(groupFormName.trim(), groupFormLineIds);
+        const { group: created } = await api.createGroup(name, [], []);
         setActiveGroupId(created.id);
       }
       await loadGroups();
@@ -169,12 +196,36 @@ export function DashboardPage({
     }
   };
 
+  const handleUpdateGroupLines = async (patch: {
+    lineIds: string[];
+    extraBundles: GroupPinnedBundle[];
+  }) => {
+    if (!activeGroup) return;
+    setActionError(null);
+    // Optimistically update local groups for snappy switch feel
+    setGroups((prev) =>
+      prev.map((g) =>
+        g.id === activeGroup.id
+          ? { ...g, lineIds: patch.lineIds, extraBundles: patch.extraBundles }
+          : g,
+      ),
+    );
+    try {
+      await api.updateGroup(activeGroup.id, patch);
+      await loadGroups();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update lines on tab');
+      await loadGroups();
+    }
+  };
+
   const handleDeleteGroup = async (id: string) => {
     setActionError(null);
     try {
       await api.deleteGroup(id);
       if (activeGroupId === id) setActiveGroupId(null);
       setGroupModalMode(null);
+      setGroupLinesOpen(false);
       await loadGroups();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to delete group');
@@ -266,8 +317,10 @@ export function DashboardPage({
                 <div>
                   <div className="text-xs font-bold leading-tight">{group.name}</div>
                   <div className="text-[10px] leading-tight opacity-75">
-                    {group.lineIds.length > 0
-                      ? t('groups.linesCount', { count: group.lineIds.length })
+                    {group.lineIds.length + (group.extraBundles?.length ?? 0) > 0
+                      ? t('groups.linesCount', {
+                          count: group.lineIds.length + (group.extraBundles?.length ?? 0),
+                        })
                       : t('groups.noLines')}
                   </div>
                 </div>
@@ -302,7 +355,9 @@ export function DashboardPage({
             {activeGroup ? activeGroup.name : t('dashboard.title')}
           </h2>
           <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-            {t('groups.linesCount', { count: visibleLines.length })}
+            {visibleCards.length > 0
+              ? t('groups.linesCount', { count: visibleCards.length })
+              : t('groups.noLines')}
             {status?.lastRefresh
               ? ` · ${t('kpi.lastSync', { time: formatRelativeTime(status.lastRefresh, t) })}`
               : ''}
@@ -314,7 +369,7 @@ export function DashboardPage({
             <button
               type="button"
               title={t('groups.editGroup')}
-              onClick={() => openEditGroupModal(activeGroup)}
+              onClick={openEditGroupModal}
               className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer"
               style={{
                 backgroundColor: 'var(--bg-card)',
@@ -632,15 +687,18 @@ export function DashboardPage({
         </div>
       ) : (
         <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-          {visibleLines.map((line) => {
-            const quota = line.mainQuota;
+          {visibleCards.map(({ cardKey, line, quota, isExtraBundle }) => {
             const unitLabel = quota ? t(`units.${quota.unit}`, { defaultValue: quota.unit }) : '';
-            const renewDays = daysUntilRenewal(line.renewsAt);
-            const pkgLabel =
-              lang === 'ar' && line.packageNameAr
+            const renewDays = daysUntilRenewal(
+              (isExtraBundle && quota?.expiresAt) || line.renewsAt,
+            );
+            const pkgLabel = isExtraBundle && quota
+              ? (lang === 'ar' && quota.nameAr ? quota.nameAr : quota.name)
+              : lang === 'ar' && line.packageNameAr
                 ? line.packageNameAr
                 : line.packageName ||
                   (quota ? (lang === 'ar' && quota.nameAr ? quota.nameAr : quota.name) : null);
+            const isLow = Boolean(quota?.isLowQuota);
 
             const segments =
               quota && quota.total > 0
@@ -655,7 +713,7 @@ export function DashboardPage({
 
             return (
               <div
-                key={line.id}
+                key={cardKey}
                 role="button"
                 tabIndex={0}
                 onClick={() => navigate(`/lines/${encodeURIComponent(line.id)}`)}
@@ -668,9 +726,7 @@ export function DashboardPage({
                 className="group relative flex flex-col justify-between rounded-2xl p-4 text-start transition hover:shadow-md cursor-pointer"
                 style={{
                   backgroundColor: 'var(--bg-card)',
-                  border: `1px solid ${
-                    line.isLowQuota ? 'var(--status-danger)' : 'var(--border-default)'
-                  }`,
+                  border: `1px solid ${isLow ? 'var(--status-danger)' : 'var(--border-default)'}`,
                 }}
               >
                 {/* Top Row: Carrier icon + Name/Number + subtle hover actions */}
@@ -819,12 +875,12 @@ export function DashboardPage({
             );
           })}
 
-          {/* "+ Add lines" Card at the end of the grid (Screenshot 1!) */}
+          {/* "+ Add lines" Card at the end of the grid (opens "Lines on this tab" on group tabs) */}
           {canManage && serverConnected && (
             <button
               type="button"
               onClick={() => {
-                if (activeGroup) openEditGroupModal(activeGroup);
+                if (activeGroup) setGroupLinesOpen(true);
                 else setAddOpen(true);
               }}
               className="flex min-h-[152px] flex-col items-center justify-center rounded-2xl p-6 text-center transition hover:opacity-90 cursor-pointer"
@@ -873,152 +929,22 @@ export function DashboardPage({
         onClose={() => setDeletingLine(null)}
         onDeleted={() => void onReload()}
       />
-
-      {/* Create / Edit Group Modal */}
-      {groupModalMode && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]">
-          <div
-            className="w-full max-w-md rounded-2xl shadow-2xl"
-            style={{
-              backgroundColor: 'var(--bg-card)',
-              border: '1px solid var(--border-default)',
-            }}
-          >
-            <div
-              className="flex items-center justify-between px-5 py-4"
-              style={{ borderBottom: '1px solid var(--border-default)' }}
-            >
-              <h2 className="text-base font-bold">
-                {groupModalMode === 'edit' ? t('groups.editGroup') : t('groups.createTab')}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setGroupModalMode(null)}
-                className="rounded-lg p-1.5 transition hover:opacity-80 cursor-pointer"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <form onSubmit={(e) => void handleSaveGroup(e)} className="space-y-4 p-5">
-              <div>
-                <label className="mb-1 block text-xs font-semibold">{t('groups.tabName')}</label>
-                <input
-                  type="text"
-                  required
-                  value={groupFormName}
-                  onChange={(e) => setGroupFormName(e.target.value)}
-                  placeholder={t('groups.tabName')}
-                  className="w-full rounded-lg px-3 py-2 text-sm outline-none"
-                  style={{
-                    backgroundColor: 'var(--bg-input)',
-                    border: '1px solid var(--border-default)',
-                    color: 'var(--text-primary)',
-                  }}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold">
-                  {t('groups.pickLines')}
-                </label>
-                <div
-                  className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg p-2.5"
-                  style={{
-                    backgroundColor: 'var(--bg-raised)',
-                    border: '1px solid var(--border-default)',
-                  }}
-                >
-                  {allLines.length === 0 ? (
-                    <p className="py-2 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {t('dashboard.noLinesTitle')}
-                    </p>
-                  ) : (
-                    allLines.map((l) => {
-                      const checked = groupFormLineIds.includes(l.id);
-                      return (
-                        <label
-                          key={l.id}
-                          className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                setGroupFormLineIds((prev) =>
-                                  e.target.checked
-                                    ? [...prev, l.id]
-                                    : prev.filter((id) => id !== l.id),
-                                );
-                              }}
-                              className="h-4 w-4 rounded accent-[var(--brand-accent)]"
-                            />
-                            <span className="truncate font-medium">{l.displayName}</span>
-                          </div>
-                          <span
-                            className="font-mono text-[11px]"
-                            dir="ltr"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {l.prettyNumber}
-                          </span>
-                        </label>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 pt-1">
-                {groupModalMode === 'edit' && activeGroup ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteGroup(activeGroup.id)}
-                    className="inline-flex items-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--status-danger-bg)',
-                      color: 'var(--status-danger)',
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t('groups.deleteTab')}
-                  </button>
-                ) : (
-                  <span />
-                )}
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setGroupModalMode(null)}
-                    className="rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-raised)',
-                      color: 'var(--text-primary)',
-                      border: '1px solid var(--border-default)',
-                    }}
-                  >
-                    {t('modals.cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingGroup || !groupFormName.trim()}
-                    className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold disabled:opacity-60 cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--brand-primary)',
-                      color: 'var(--brand-primary-fg)',
-                    }}
-                  >
-                    {savingGroup && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {groupModalMode === 'edit' ? t('modals.save') : t('groups.createTab')}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <EditGroupModal
+        mode={groupModalMode}
+        group={activeGroup}
+        saving={savingGroup}
+        onClose={() => setGroupModalMode(null)}
+        onSave={handleSaveGroupName}
+        onDelete={handleDeleteGroup}
+      />
+      <GroupLinesModal
+        open={groupLinesOpen}
+        group={activeGroup}
+        lines={allLines}
+        carrierOrder={linesData?.settings.carrierOrder ?? ['we', 'vodafone', 'orange', 'etisalat']}
+        onClose={() => setGroupLinesOpen(false)}
+        onUpdate={handleUpdateGroupLines}
+      />
     </div>
   );
 }

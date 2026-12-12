@@ -974,15 +974,33 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
       assert.ok(hist.hourly.length >= 1, 'Expected hourly usage bucket to be populated');
       assert.equal(hist.hourly.reduce((s, p) => s + p.used, 0), 82);
 
-      // 6. Custom Home Groups / Tabs CRUD
+      // 6. Custom Home Groups / Tabs CRUD (including pinned extraBundles)
       const createGroupRes = await fetch(`${base}/api/telecom/groups`, {
         method: 'POST',
         headers: authHeaders,
         body: JSON.stringify({ name: 'Cairo Branches', lineIds: [lineId] }),
       });
       assert.equal(createGroupRes.status, 201);
-      const { group } = (await createGroupRes.json()) as { group: { id: string; name: string } };
+      const { group } = (await createGroupRes.json()) as {
+        group: { id: string; name: string; extraBundles?: Array<{ lineId: string; bundleKey: string }> };
+      };
       assert.equal(group.name, 'Cairo Branches');
+
+      const patchGroupRes = await fetch(`${base}/api/telecom/groups/${encodeURIComponent(group.id)}`, {
+        method: 'PATCH',
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: 'Ahmed Naseem',
+          lineIds: [lineId],
+          extraBundles: [{ lineId, bundleKey: 'social-1' }],
+        }),
+      });
+      assert.equal(patchGroupRes.status, 200);
+      const { group: patchedGroup } = (await patchGroupRes.json()) as {
+        group: { name: string; extraBundles: Array<{ lineId: string; bundleKey: string }> };
+      };
+      assert.equal(patchedGroup.name, 'Ahmed Naseem');
+      assert.deepEqual(patchedGroup.extraBundles, [{ lineId, bundleKey: 'social-1' }]);
 
       // 7. Global Alert Defaults & Apply to all numbers
       const applyRes = await fetch(`${base}/api/telecom/alerts/apply-all`, {
