@@ -181,6 +181,67 @@ html.dark[data-brand="paradigm"] {
   --status-danger-bg: rgba(248, 113, 113, 0.16);
 }
 
+/* Optional Match Carrier Accent Overlay (active only on Line Detail view when enabled) */
+html[data-carrier-accent="we"] {
+  --brand-primary: #7C3AED;
+  --brand-primary-hover: #6D28D9;
+  --brand-primary-fg: #FFFFFF;
+  --brand-primary-subtle: rgba(124, 58, 237, 0.16);
+  --brand-accent: #9333EA;
+  --brand-accent-fg: #FFFFFF;
+  --brand-accent-subtle: rgba(147, 51, 234, 0.16);
+  --chart-primary: #9333EA;
+}
+
+html.dark[data-carrier-accent="we"] {
+  --brand-primary: #A855F7;
+  --brand-primary-hover: #C084FC;
+  --brand-primary-fg: #140826;
+  --brand-accent: #C084FC;
+  --brand-accent-fg: #140826;
+  --chart-primary: #C084FC;
+}
+
+html[data-carrier-accent="vodafone"] {
+  --brand-primary: #E60000;
+  --brand-primary-hover: #C40000;
+  --brand-primary-fg: #FFFFFF;
+  --brand-primary-subtle: rgba(230, 0, 0, 0.14);
+  --brand-accent: #DC2626;
+  --brand-accent-fg: #FFFFFF;
+  --brand-accent-subtle: rgba(220, 38, 38, 0.14);
+  --chart-primary: #E60000;
+}
+
+html.dark[data-carrier-accent="vodafone"] {
+  --brand-primary: #EF4444;
+  --brand-primary-hover: #F87171;
+  --brand-primary-fg: #FFFFFF;
+  --brand-accent: #F87171;
+  --brand-accent-fg: #2A0707;
+  --chart-primary: #EF4444;
+}
+
+html[data-carrier-accent="orange"] {
+  --brand-primary: #EA580C;
+  --brand-primary-hover: #C2410C;
+  --brand-primary-fg: #FFFFFF;
+  --brand-primary-subtle: rgba(234, 88, 12, 0.15);
+  --brand-accent: #F97316;
+  --brand-accent-fg: #FFFFFF;
+  --brand-accent-subtle: rgba(249, 115, 22, 0.15);
+  --chart-primary: #F97316;
+}
+
+html.dark[data-carrier-accent="orange"] {
+  --brand-primary: #FF7900;
+  --brand-primary-hover: #FB923C;
+  --brand-primary-fg: #1F0E00;
+  --brand-accent: #FB923C;
+  --brand-accent-fg: #1F0E00;
+  --chart-primary: #FF7900;
+}
+
 @layer base {
   html {
     font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;

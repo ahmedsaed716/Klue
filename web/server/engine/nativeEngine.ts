@@ -5,6 +5,7 @@ import type {
   AddLinePayload,
   Carrier,
   DiscoveredLine,
+  GlobalAlertDefaults,
   LineAlertPrefs,
   LineGroup,
   LineType,
@@ -87,23 +88,48 @@ function signInLineType(carrier: Carrier, lineType: LineType): LineType {
   return lineType;
 }
 
-function defaultAlertsForUsage(usage: RawKlueUsage | null): LineAlertPrefs {
+const GLOBAL_ALERTS_KEY = 'native_global_alerts';
+
+function defaultGlobalAlerts(): GlobalAlertDefaults {
+  return {
+    mainQuotaEnabled: true,
+    mainQuotaValue: 10,
+    mainQuotaMore: [],
+    otherBundlesEnabled: true,
+    renewalEnabled: true,
+    renewalValue: 2,
+    renewalUnit: 'days',
+    renewalDay: true,
+  };
+}
+
+function defaultAlertsForUsage(
+  usage: RawKlueUsage | null,
+  defaults: GlobalAlertDefaults = defaultGlobalAlerts(),
+): LineAlertPrefs {
   const bundles: LineAlertPrefs['bundles'] = {};
   if (usage?.bundles) {
     usage.bundles.forEach((b, idx) => {
-      const tenth = Math.round(b.total * 0.1);
+      const isMain = idx === 0;
+      const enabled = isMain ? defaults.mainQuotaEnabled : defaults.otherBundlesEnabled;
       bundles[b.key] = {
-        enabled: idx === 0,
-        value: b.unit === 'gb' ? Math.max(1, tenth) : Math.max(0, tenth),
-        mode: 'amount',
-        more: [],
+        enabled,
+        value: defaults.mainQuotaValue,
+        mode: 'percent',
+        more: isMain
+          ? defaults.mainQuotaMore.map((v) => ({ value: v, mode: 'percent' as const }))
+          : [],
       };
     });
   }
   return {
     bundles,
-    renewal: { enabled: true, value: 2, unit: 'days' },
-    renewal_day: false,
+    renewal: {
+      enabled: defaults.renewalEnabled,
+      value: defaults.renewalValue,
+      unit: defaults.renewalUnit,
+    },
+    renewal_day: defaults.renewalDay,
   };
 }
 
@@ -419,7 +445,7 @@ export class NativeTelecomEngine {
       throw new CarrierFetchError('already_added', { archived: dup.archived === 1 });
     }
 
-    const alerts = defaultAlertsForUsage(usage);
+    const alerts = defaultAlertsForUsage(usage, this.getGlobalAlerts());
     const initialHistory: NonNullable<RawKlueAccount['history']> = { bundles: {} };
     const atSec = Math.floor(Date.parse(usage.fetched_at) / 1000) || Math.floor(Date.now() / 1000);
     for (const b of usage.bundles) {
@@ -822,13 +848,92 @@ export class NativeTelecomEngine {
 
   // ── JSON Export / Import Backup ────────────────────────────────────────────
 
-  public exportBackup() {
+  // ── Global Default Alerts ("Alerts for all numbers") ────────────────────────
+  public getGlobalAlerts(): GlobalAlertDefaults {
+    const raw = this.db.getSetting(GLOBAL_ALERTS_KEY);
+    const def = defaultGlobalAlerts();
+    if (!raw) return def;
+    try {
+      const parsed = JSON.parse(raw) as Partial<GlobalAlertDefaults>;
+      return {
+        mainQuotaEnabled:
+          typeof parsed.mainQuotaEnabled === 'boolean'
+            ? parsed.mainQuotaEnabled
+            : def.mainQuotaEnabled,
+        mainQuotaValue:
+          typeof parsed.mainQuotaValue === 'number' && Number.isFinite(parsed.mainQuotaValue)
+            ? Math.max(1, Math.min(99, parsed.mainQuotaValue))
+            : def.mainQuotaValue,
+        mainQuotaMore: Array.isArray(parsed.mainQuotaMore)
+          ? parsed.mainQuotaMore
+              .map((n) => Number(n))
+              .filter((n) => Number.isFinite(n) && n >= 1 && n <= 99)
+          : [],
+        otherBundlesEnabled:
+          typeof parsed.otherBundlesEnabled === 'boolean'
+            ? parsed.otherBundlesEnabled
+            : def.otherBundlesEnabled,
+        renewalEnabled:
+          typeof parsed.renewalEnabled === 'boolean' ? parsed.renewalEnabled : def.renewalEnabled,
+        renewalValue:
+          typeof parsed.renewalValue === 'number' && Number.isFinite(parsed.renewalValue)
+            ? Math.max(1, Math.round(parsed.renewalValue))
+            : def.renewalValue,
+        renewalUnit: parsed.renewalUnit === 'hours' ? 'hours' : 'days',
+        renewalDay: typeof parsed.renewalDay === 'boolean' ? parsed.renewalDay : def.renewalDay,
+      };
+    } catch {
+      return def;
+    }
+  }
+
+  public saveGlobalAlerts(patch: Partial<GlobalAlertDefaults>): GlobalAlertDefaults {
+    const curr = this.getGlobalAlerts();
+    const next: GlobalAlertDefaults = {
+      ...curr,
+      ...patch,
+      mainQuotaValue: Math.max(1, Math.min(99, Number(patch.mainQuotaValue ?? curr.mainQuotaValue) || 10)),
+      mainQuotaMore: Array.isArray(patch.mainQuotaMore)
+        ? patch.mainQuotaMore
+            .map((n) => Number(n))
+            .filter((n) => Number.isFinite(n) && n >= 1 && n <= 99)
+        : curr.mainQuotaMore,
+      renewalValue: Math.max(1, Math.round(Number(patch.renewalValue ?? curr.renewalValue) || 2)),
+      renewalUnit: (patch.renewalUnit ?? curr.renewalUnit) === 'hours' ? 'hours' : 'days',
+    };
+    this.db.setSetting(GLOBAL_ALERTS_KEY, JSON.stringify(next), false);
+    this.bumpRev();
+    return next;
+  }
+
+  public applyGlobalAlertsToAll(patch?: Partial<GlobalAlertDefaults>): {
+    updated: number;
+    defaults: GlobalAlertDefaults;
+  } {
+    const defaults = patch ? this.saveGlobalAlerts(patch) : this.getGlobalAlerts();
     const rows = this.db.listTelecomLines();
+    let updated = 0;
+    for (const { account } of rows) {
+      const nextAlerts = defaultAlertsForUsage(account.usage ?? null, defaults);
+      this.db.updateTelecomLineMeta(account.id, { alerts: nextAlerts });
+      this.db.updateTelecomLineState(account.id, { fired: [] });
+      updated++;
+    }
+    this.bumpRev();
+    return { updated, defaults };
+  }
+
+  public exportBackup(ids?: string[]) {
+    const idFilter = ids && ids.length > 0 ? new Set(ids) : null;
+    const rows = this.db
+      .listTelecomLines()
+      .filter(({ account }) => !idFilter || idFilter.has(account.id));
     return {
       format: 'klue-portal-backup',
       version: 1,
       exportedAt: new Date().toISOString(),
       preferences: this.db.getNativePrefs(),
+      globalAlerts: this.getGlobalAlerts(),
       groups: this.listGroups(),
       channels: this.channels.getState(),
       lines: rows.map(({ account }) => ({
@@ -853,9 +958,13 @@ export class NativeTelecomEngine {
 
   public importBackup(payload: {
     preferences?: Partial<NativePortalPrefs>;
+    globalAlerts?: Partial<GlobalAlertDefaults>;
     groups?: LineGroup[];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     lines?: Array<Record<string, any>>;
+    // Also accept Klue desktop's `accounts` export shape
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    accounts?: Array<Record<string, any>>;
   }): { importedLines: number; mergedLines: number; importedGroups: number } {
     let importedLines = 0;
     let mergedLines = 0;
@@ -867,45 +976,53 @@ export class NativeTelecomEngine {
         consolidate: payload.preferences.shared.consolidate,
       });
     }
+    if (payload.globalAlerts) {
+      this.saveGlobalAlerts(payload.globalAlerts);
+    }
 
-    if (Array.isArray(payload.lines)) {
-      for (const item of payload.lines) {
-        if (!item?.carrier || !item?.line || !item?.number) continue;
-        const existing = this.db.findTelecomLineByNumber(item.carrier, item.line, item.number);
-        if (existing) {
-          this.db.updateTelecomLineMeta(existing.id, {
-            nickname: item.nickname ?? undefined,
-            refreshInterval: item.refresh ?? undefined,
-            archived: typeof item.archived === 'boolean' ? item.archived : undefined,
-            mainBundle: item.main_bundle ?? undefined,
-            alerts: item.alerts ?? undefined,
+    const items = Array.isArray(payload.lines)
+      ? payload.lines
+      : Array.isArray(payload.accounts)
+        ? payload.accounts
+        : [];
+    const globalDefaults = this.getGlobalAlerts();
+
+    for (const item of items) {
+      const lineType = item?.line ?? item?.lineType;
+      if (!item?.carrier || !lineType || !item?.number) continue;
+      const existing = this.db.findTelecomLineByNumber(item.carrier, lineType, item.number);
+      if (existing) {
+        this.db.updateTelecomLineMeta(existing.id, {
+          nickname: item.nickname ?? undefined,
+          refreshInterval: item.refresh ?? undefined,
+          archived: typeof item.archived === 'boolean' ? item.archived : undefined,
+          mainBundle: item.main_bundle ?? undefined,
+          alerts: item.alerts ?? undefined,
+        });
+        if (item.history || item.stats || item.usage) {
+          this.db.updateTelecomLineState(existing.id, {
+            usage: item.usage ?? undefined,
+            history: item.history ?? undefined,
+            stats: item.stats ?? undefined,
           });
-          if (item.history || item.stats || item.usage) {
-            this.db.updateTelecomLineState(existing.id, {
-              usage: item.usage ?? undefined,
-              history: item.history ?? undefined,
-              stats: item.stats ?? undefined,
-            });
-          }
-          mergedLines++;
-        } else {
-          // Imported lines without a password keep empty encrypted slot until re-authenticated or updated
-          this.db.insertTelecomLine({
-            id: typeof item.id === 'string' ? item.id : undefined,
-            carrier: item.carrier,
-            lineType: item.line,
-            number: item.number,
-            login: item.login ?? null,
-            nickname: item.nickname ?? null,
-            ownerName: item.owner_name ?? null,
-            password: typeof item.password === 'string' ? item.password : '',
-            alerts: item.alerts ?? defaultAlertsForUsage(item.usage ?? null),
-            usage: item.usage ?? null,
-            history: item.history ?? { bundles: {} },
-            stats: item.stats ?? { bundles: {} },
-          });
-          importedLines++;
         }
+        mergedLines++;
+      } else {
+        this.db.insertTelecomLine({
+          id: typeof item.id === 'string' ? item.id : undefined,
+          carrier: item.carrier,
+          lineType,
+          number: item.number,
+          login: item.login ?? null,
+          nickname: item.nickname ?? null,
+          ownerName: item.owner_name ?? null,
+          password: typeof item.password === 'string' ? item.password : '',
+          alerts: item.alerts ?? defaultAlertsForUsage(item.usage ?? null, globalDefaults),
+          usage: item.usage ?? null,
+          history: item.history ?? { bundles: {} },
+          stats: item.stats ?? { bundles: {} },
+        });
+        importedLines++;
       }
     }
 

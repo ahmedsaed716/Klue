@@ -155,6 +155,17 @@ export interface LineAlertPrefs {
   renewal_day: boolean;
 }
 
+export interface GlobalAlertDefaults {
+  mainQuotaEnabled: boolean;
+  mainQuotaValue: number;
+  mainQuotaMore: number[];
+  otherBundlesEnabled: boolean;
+  renewalEnabled: boolean;
+  renewalValue: number;
+  renewalUnit: LeadUnit;
+  renewalDay: boolean;
+}
+
 export interface NormalizedLine {
   id: string;
   carrier: Carrier;
@@ -174,6 +185,7 @@ export interface NormalizedLine {
   speed: NormalizedSpeed | null;
   paymentKind: 'prepaid' | 'postpaid' | null;
   status: string | null;
+  since: string | null;
   balanceEgp: number | null;
   owedEgp: number | null;
   renewalEgp: number | null;

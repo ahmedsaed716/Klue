@@ -9,6 +9,34 @@ export function formatAmount(value: number, unit: Unit): string {
   return Math.round(value).toLocaleString();
 }
 
+export function formatNumber(value: number, maxDecimals = 1): string {
+  if (!Number.isFinite(value)) return '0';
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxDecimals,
+  });
+}
+
+export function formatEgp(value: number): string {
+  if (!Number.isFinite(value)) return '0.00';
+  return value.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export function formatDate(iso: string | null | undefined, lang: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
 export function formatCurrency(value: number | null | undefined, lang: string): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
   const formatted = value.toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US', {

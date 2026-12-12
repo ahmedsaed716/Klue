@@ -975,8 +975,31 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
       const { group } = (await createGroupRes.json()) as { group: { id: string; name: string } };
       assert.equal(group.name, 'Cairo Branches');
 
-      // 7. JSON Backup Export & Import Roundtrip
-      const exportRes = await fetch(`${base}/api/telecom/export`, { headers: authHeaders });
+      // 7. Global Alert Defaults & Apply to all numbers
+      const applyRes = await fetch(`${base}/api/telecom/alerts/apply-all`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          mainQuotaEnabled: true,
+          mainQuotaValue: 15,
+          mainQuotaMore: [5],
+          otherBundlesEnabled: true,
+          renewalEnabled: true,
+          renewalValue: 3,
+          renewalUnit: 'days',
+          renewalDay: true,
+        }),
+      });
+      assert.equal(applyRes.status, 200);
+      const applyJson = (await applyRes.json()) as { ok: boolean; updated: number };
+      assert.equal(applyJson.ok, true);
+      assert.equal(applyJson.updated, 1);
+
+      // 8. Selective JSON Backup Export & Import Roundtrip
+      const exportRes = await fetch(
+        `${base}/api/telecom/export?ids=${encodeURIComponent(lineId)}`,
+        { headers: authHeaders },
+      );
       assert.equal(exportRes.status, 200);
       const backupPayload = (await exportRes.json()) as {
         version: number;

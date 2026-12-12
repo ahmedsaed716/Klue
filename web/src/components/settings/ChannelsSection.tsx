@@ -33,9 +33,14 @@ type ChannelTab = 'telegram' | 'email' | 'webhooks';
 interface ChannelsSectionProps {
   canManage: boolean;
   onBackupImported: () => Promise<void>;
+  hideBackup?: boolean;
 }
 
-export function ChannelsSection({ canManage, onBackupImported }: ChannelsSectionProps) {
+export function ChannelsSection({
+  canManage,
+  onBackupImported,
+  hideBackup = false,
+}: ChannelsSectionProps) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<ChannelTab>('telegram');
   const [config, setConfig] = useState<ChannelsConfigResponse | null>(null);
@@ -1162,7 +1167,7 @@ export function ChannelsSection({ canManage, onBackupImported }: ChannelsSection
       </section>
 
       {/* Data Backup & Restore Card */}
-      {canManage && (
+      {canManage && !hideBackup && (
         <section
           className="rounded-2xl p-5 sm:p-6 space-y-4"
           style={{

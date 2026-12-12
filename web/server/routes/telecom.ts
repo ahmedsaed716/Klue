@@ -1143,13 +1143,49 @@ export function createTelecomRouter(
     res.status(204).end();
   });
 
+  // ── Global Default Alerts ("Alerts for all numbers") ────────────────────────
+  router.get('/alerts/defaults', requireAuth(), requirePermission('telecom_view'), (_req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Global alert defaults require native engine mode' });
+      return;
+    }
+    res.json({ defaults: nativeEngine.getGlobalAlerts() });
+  });
+
+  router.put('/alerts/defaults', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
+    if (!isNative || !nativeEngine) {
+      res.status(400).json({ error: 'Global alert defaults require native engine mode' });
+      return;
+    }
+    res.json({ defaults: nativeEngine.saveGlobalAlerts(req.body ?? {}) });
+  });
+
+  router.post(
+    '/alerts/apply-all',
+    requireAuth(),
+    requirePermission('telecom_manage'),
+    (req, res) => {
+      if (!isNative || !nativeEngine) {
+        res.status(400).json({ error: 'Global alert defaults require native engine mode' });
+        return;
+      }
+      const result = nativeEngine.applyGlobalAlertsToAll(req.body ?? undefined);
+      res.json({ ok: true, ...result });
+    },
+  );
+
   // ── JSON Backup Export / Import ─────────────────────────────────────────────
-  router.get('/export', requireAuth(), requirePermission('telecom_manage'), (_req, res) => {
+  router.get('/export', requireAuth(), requirePermission('telecom_manage'), (req, res) => {
     if (!isNative || !nativeEngine) {
       res.status(400).json({ error: 'Backup export requires native engine mode' });
       return;
     }
-    const backup = nativeEngine.exportBackup();
+    const idsParam = typeof req.query.ids === 'string' ? req.query.ids : '';
+    const ids = idsParam
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const backup = nativeEngine.exportBackup(ids.length > 0 ? ids : undefined);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader(
       'Content-Disposition',

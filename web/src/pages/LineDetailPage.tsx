@@ -1,0 +1,1149 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import {
+  ArrowLeft,
+  Bell,
+  Calendar,
+  Info,
+  Pencil,
+  Phone,
+  Plus,
+  Receipt,
+  RefreshCw,
+  Trash2,
+  TrendingDown,
+  Wallet,
+  Wifi,
+} from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import type { NormalizedBundle, NormalizedLine, TelecomLinesResponse } from '../../shared/types';
+import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { api } from '../lib/api';
+import { formatDate, formatEgp, formatNumber } from '../lib/format';
+import { AddLineModal } from '../components/modals/AddLineModal';
+import { EditLineModal } from '../components/modals/EditLineModal';
+import { DeleteLineModal } from '../components/modals/DeleteLineModal';
+import { LineAlertsModal } from '../components/modals/LineAlertsModal';
+
+interface LineDetailPageProps {
+  linesData: TelecomLinesResponse | null;
+  onReload: () => Promise<void>;
+}
+
+type UsageViewTab = 'cycle' | 'hourly' | 'months';
+
+function formatSpeedKbps(kbps: number | null | undefined): string {
+  if (!kbps || kbps <= 0) return '—';
+  if (kbps >= 1000) {
+    const mbps = kbps / 1000;
+    return `${Number.isInteger(mbps) ? mbps : mbps.toFixed(1)} Mbps`;
+  }
+  return `${Math.round(kbps)} Kbps`;
+}
+
+function formatCountdown(iso: string | null, t: (k: string, o?: Record<string, unknown>) => string): string | null {
+  if (!iso) return null;
+  const diffMs = Date.parse(iso) - Date.now();
+  if (Number.isNaN(diffMs)) return null;
+  if (diffMs <= 0) return t('lineDetail.today');
+  const totalHours = Math.floor(diffMs / 3_600_000);
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  if (days > 0) {
+    return t('lineDetail.inDaysHours', { days, hours });
+  }
+  return t('lineDetail.inHours', { hours: Math.max(1, hours) });
+}
+
+function daysUntil(iso: string | null): number | null {
+  if (!iso) return null;
+  const diffMs = Date.parse(iso) - Date.now();
+  if (Number.isNaN(diffMs)) return null;
+  return Math.max(0, Math.ceil(diffMs / 86_400_000));
+}
+
+function buildSegmentedBar(bundle: NormalizedBundle): Array<{
+  key: string;
+  name: string;
+  nameAr: string | null;
+  remaining: number;
+  total: number;
+  pctWidth: number;
+  expiresAt: string | null;
+  isAddon: boolean;
+}> {
+  if (bundle.total <= 0) return [];
+  if (bundle.parts.length > 0) {
+    return bundle.parts.map((p, idx) => ({
+      key: p.key,
+      name: p.name,
+      nameAr: p.nameAr,
+      remaining: p.remaining,
+      total: p.total,
+      pctWidth: Math.max(0, Math.min(100, (p.remaining / bundle.total) * 100)),
+      expiresAt: p.expiresAt,
+      isAddon: idx > 0 || p.kind === 'addon',
+    }));
+  }
+  return [
+    {
+      key: bundle.key,
+      name: bundle.name,
+      nameAr: bundle.nameAr,
+      remaining: bundle.remaining,
+      total: bundle.total,
+      pctWidth: Math.max(0, Math.min(100, bundle.remainingPct)),
+      expiresAt: bundle.expiresAt,
+      isAddon: false,
+    },
+  ];
+}
+
+export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  const { lang, setActiveCarrier } = useTheme();
+  const { canManage } = useAuth();
+
+  const [usageTab, setUsageTab] = useState<UsageViewTab>('cycle');
+  const [selectedBundleKey, setSelectedBundleKey] = useState<string>('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [editingLine, setEditingLine] = useState<NormalizedLine | null>(null);
+  const [alertsLine, setAlertsLine] = useState<NormalizedLine | null>(null);
+  const [deletingLine, setDeletingLine] = useState<NormalizedLine | null>(null);
+  const [togglingReminder, setTogglingReminder] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const allLines = linesData?.lines ?? [];
+  const activeLines = useMemo(() => allLines.filter((l) => !l.archived), [allLines]);
+  const line = useMemo(() => allLines.find((l) => l.id === id) ?? null, [allLines, id]);
+  const vatIncluded = Boolean(linesData?.settings.vatIncluded);
+
+  // Sync Match-Carrier theme overlay with currently viewed line
+  useEffect(() => {
+    setActiveCarrier(line?.carrier ?? null);
+    return () => setActiveCarrier(null);
+  }, [line?.carrier, setActiveCarrier]);
+
+  // Reset selected bundle when switching lines
+  useEffect(() => {
+    if (line) {
+      setSelectedBundleKey(line.mainQuota?.key ?? line.bundles[0]?.key ?? '');
+    }
+  }, [line?.id]);
+
+  const activeBundle = useMemo(() => {
+    if (!line) return null;
+    return (
+      line.bundles.find((b) => b.key === selectedBundleKey) ??
+      line.mainQuota ??
+      line.bundles[0] ??
+      null
+    );
+  }, [line, selectedBundleKey]);
+
+  // Billing cycle computation (Day X of Y)
+  const cycleStats = useMemo(() => {
+    if (!line?.renewsAt) return null;
+    const endMs = Date.parse(line.renewsAt);
+    if (Number.isNaN(endMs)) return null;
+    const startMs = line.subscribedAt
+      ? Date.parse(line.subscribedAt)
+      : endMs - 30 * 86_400_000;
+    if (Number.isNaN(startMs) || endMs <= startMs) return null;
+    const nowMs = Date.now();
+    const totalDays = Math.max(1, Math.round((endMs - startMs) / 86_400_000));
+    const elapsedMs = Math.max(0, Math.min(endMs - startMs, nowMs - startMs));
+    const elapsedDays = Math.max(1, Math.round(elapsedMs / 86_400_000));
+    const pct = Math.max(0, Math.min(100, (elapsedMs / (endMs - startMs)) * 100));
+    return {
+      totalDays,
+      elapsedDays: Math.min(totalDays, elapsedDays),
+      pct,
+      startIso: new Date(startMs).toISOString(),
+    };
+  }, [line?.subscribedAt, line?.renewsAt]);
+
+  // Usage metrics (PER DAY, PER HOUR, AT THIS RATE) with cycle-estimate fallback like Klue
+  const usageMetrics = useMemo(() => {
+    if (!line || !activeBundle) return null;
+    const hist = line.usageHistory[activeBundle.key];
+    const dailyPoints = hist?.daily ?? [];
+    const hourlyPoints = hist?.hourly ?? [];
+    const monthlyPoints = hist?.monthly ?? [];
+
+    let perDay = hist?.avgPerDay ?? null;
+    let overDays = dailyPoints.length > 0 ? dailyPoints.length : cycleStats?.elapsedDays ?? 0;
+    if (perDay === null && activeBundle.used > 0 && cycleStats) {
+      overDays = Math.max(1, cycleStats.elapsedDays);
+      perDay = activeBundle.used / overDays;
+    }
+    const perHour = perDay !== null ? perDay / 24 : null;
+
+    let runsOutAt = hist?.estimatedRunsOutAt ?? null;
+    if (!runsOutAt && perDay && perDay > 0 && activeBundle.remaining > 0) {
+      const daysLeft = activeBundle.remaining / perDay;
+      runsOutAt = new Date(Date.now() + daysLeft * 86_400_000).toISOString();
+    }
+    const runsOutBeforeRenewal =
+      Boolean(runsOutAt && line.renewsAt) &&
+      Date.parse(runsOutAt!) < Date.parse(line.renewsAt!);
+
+    const chartData =
+      usageTab === 'cycle'
+        ? dailyPoints.map((p) => ({ label: p.date.slice(5), value: p.used }))
+        : usageTab === 'hourly'
+          ? hourlyPoints.map((p) => ({ label: `${p.date.slice(5)} ${p.label}`, value: p.used }))
+          : monthlyPoints.map((p) => ({ label: p.month, value: p.used }));
+
+    return {
+      perDay,
+      perHour,
+      overDays,
+      runsOutAt,
+      runsOutBeforeRenewal,
+      chartData,
+    };
+  }, [line, activeBundle, cycleStats, usageTab]);
+
+  if (!line) {
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--border-default)',
+          }}
+        >
+          <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
+          {t('lineDetail.backHome')}
+        </button>
+        <div
+          className="rounded-2xl p-10 text-center"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            border: '1px solid var(--border-default)',
+          }}
+        >
+          <p className="text-sm font-semibold">{t('dashboard.noMatchingLines')}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const mainQuota = activeBundle;
+  const segments = mainQuota ? buildSegmentedBar(mainQuota) : [];
+  const mainAlertPref = mainQuota ? line.alerts.bundles[mainQuota.key] : undefined;
+  const thresholdPct =
+    mainQuota && mainQuota.total > 0 && mainAlertPref?.enabled
+      ? mainAlertPref.mode === 'percent'
+        ? Math.max(0, Math.min(100, mainAlertPref.value))
+        : Math.max(0, Math.min(100, (mainAlertPref.value / mainQuota.total) * 100))
+      : null;
+
+  const pkgDisplay =
+    lang === 'ar' && line.packageNameAr
+      ? line.packageNameAr
+      : line.packageName || (mainQuota ? (lang === 'ar' && mainQuota.nameAr ? mainQuota.nameAr : mainQuota.name) : null);
+  const planDisplay = lang === 'ar' && line.planAr ? line.planAr : line.plan;
+  const unitLabel = mainQuota ? t(`units.${mainQuota.unit}`, { defaultValue: mainQuota.unit }) : '';
+  const rechargeAmt = vatIncluded ? line.rechargeNeededWithVatEgp : line.rechargeNeededEgp;
+
+  const handleRefresh = async () => {
+    setActionError(null);
+    try {
+      await api.refreshLine(line.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Refresh failed');
+    }
+  };
+
+  const handleQuickToggleReminder = async () => {
+    if (!canManage || togglingReminder) return;
+    setTogglingReminder(true);
+    try {
+      await api.updateLine(line.id, {
+        reminderOn: !line.alerts.renewal.enabled,
+      });
+      await onReload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update reminder');
+    } finally {
+      setTogglingReminder(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Top Line Switcher Strip (matching Klue desktop line tabs) */}
+      <div
+        className="flex items-center gap-1 overflow-x-auto pb-1"
+        style={{ borderBottom: '1px solid var(--border-default)' }}
+      >
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-t-lg px-3 py-2 text-xs font-semibold transition cursor-pointer"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          <ArrowLeft className="h-3.5 w-3.5 rtl:rotate-180" />
+          {t('nav.dashboard')}
+        </button>
+
+        {activeLines.map((item) => {
+          const isCurrent = item.id === line.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigate(`/lines/${encodeURIComponent(item.id)}`)}
+              className="flex shrink-0 items-center gap-2 rounded-t-lg px-3.5 py-2 text-start transition cursor-pointer"
+              style={{
+                backgroundColor: isCurrent ? 'var(--bg-card)' : 'transparent',
+                borderBottom: isCurrent
+                  ? '2px solid var(--brand-primary)'
+                  : '2px solid transparent',
+                color: isCurrent ? 'var(--text-primary)' : 'var(--text-muted)',
+              }}
+            >
+              {item.lineType === 'mobile' ? (
+                <Phone className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Wifi className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <div className="min-w-0">
+                <div className="max-w-[140px] truncate text-xs font-bold leading-tight">
+                  {item.displayName}
+                </div>
+                <div className="font-mono text-[10px] leading-tight opacity-75" dir="ltr">
+                  {item.prettyNumber}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold transition hover:opacity-80 cursor-pointer"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {t('lineDetail.addNumber')}
+          </button>
+        )}
+      </div>
+
+      {/* Header Row */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <div
+            className="text-[11px] font-bold uppercase tracking-wider"
+            style={{ color: 'var(--brand-accent)' }}
+          >
+            {t(`lineTypes.${line.lineType}`)} · {t(`carriers.${line.carrier}`)}
+          </div>
+          <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight">{line.displayName}</h1>
+          <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+            {line.ownerName ? `${t('lineDetail.registeredTo', { name: line.ownerName })} · ` : ''}
+            <span dir="ltr" className="font-mono">
+              {line.prettyNumber}
+            </span>
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {canManage && (
+            <>
+              <button
+                type="button"
+                title={t('card.refresh')}
+                disabled={line.refreshing}
+                onClick={() => void handleRefresh()}
+                className="flex h-9 w-9 items-center justify-center rounded-lg transition hover:opacity-80 cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <RefreshCw className={`h-4 w-4 ${line.refreshing ? 'animate-spin' : ''}`} />
+              </button>
+              <button
+                type="button"
+                title={t('card.edit')}
+                onClick={() => setEditingLine(line)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg transition hover:opacity-80 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                title={t('alertsEditor.title')}
+                onClick={() => setAlertsLine(line)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg transition hover:opacity-80 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--brand-accent)',
+                }}
+              >
+                <Bell className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                title={t('card.delete')}
+                onClick={() => setDeletingLine(line)}
+                className="flex h-9 w-9 items-center justify-center rounded-lg transition hover:opacity-80 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-card)',
+                  border: '1px solid var(--border-default)',
+                  color: 'var(--status-danger)',
+                }}
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {actionError && (
+        <div
+          className="rounded-xl px-4 py-2.5 text-xs font-medium"
+          style={{
+            backgroundColor: 'var(--status-danger-bg)',
+            color: 'var(--status-danger)',
+          }}
+        >
+          {actionError}
+        </div>
+      )}
+
+      {/* Multi-bundle selector pills when a line has more than 1 consolidated bundle */}
+      {line.bundles.length > 1 && (
+        <div className="flex flex-wrap gap-1.5">
+          {line.bundles.map((b) => {
+            const active = activeBundle?.key === b.key;
+            return (
+              <button
+                key={b.key}
+                type="button"
+                onClick={() => setSelectedBundleKey(b.key)}
+                className="rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--brand-primary)' : 'var(--bg-card)',
+                  color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
+                  border: `1px solid ${active ? 'var(--brand-primary)' : 'var(--border-default)'}`,
+                }}
+              >
+                {lang === 'ar' && b.nameAr ? b.nameAr : b.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Hero Split Card: PACKAGE (left) + NEXT RENEWAL (right) */}
+      <section
+        className="grid grid-cols-1 overflow-hidden rounded-2xl lg:grid-cols-12"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          border: '1px solid var(--border-default)',
+        }}
+      >
+        {/* PACKAGE PANEL */}
+        <div
+          className="flex flex-col justify-between p-6 lg:col-span-7"
+          style={{ borderBottom: '1px solid var(--border-default)' }}
+        >
+          <div>
+            <div
+              className="text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {t('lineDetail.package')}
+            </div>
+            <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold">{pkgDisplay || '—'}</h2>
+                {line.speed && (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {t('lineDetail.upToSpeed', { speed: formatSpeedKbps(line.speed.downKbps) })}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {mainQuota ? (
+              <>
+                <div className="mt-5 flex items-baseline justify-between gap-4">
+                  <div className="flex items-baseline gap-2">
+                    <span
+                      className="text-4xl font-extrabold tracking-tight tabular-nums sm:text-5xl"
+                      style={{
+                        color: mainQuota.isLowQuota
+                          ? 'var(--status-danger)'
+                          : 'var(--text-primary)',
+                      }}
+                    >
+                      {formatNumber(mainQuota.remaining)}
+                    </span>
+                    <div className="flex flex-col leading-tight">
+                      <span className="text-sm font-semibold">
+                        {unitLabel} {t('card.remaining').toLowerCase()}
+                      </span>
+                      <span className="text-xs tabular-nums" style={{ color: 'var(--text-muted)' }}>
+                        {t('lineDetail.ofTotal', {
+                          total: formatNumber(mainQuota.total),
+                          unit: unitLabel,
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-end">
+                    <div className="text-2xl font-bold tabular-nums">
+                      {mainQuota.remainingPct.toFixed(1)}%
+                    </div>
+                    <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {t('card.remaining').toLowerCase()}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Segmented Bar + Alert Threshold Tick */}
+                <div className="relative mt-4">
+                  <div
+                    className="flex h-3 w-full overflow-hidden rounded-full"
+                    style={{ backgroundColor: 'var(--bg-raised)' }}
+                  >
+                    {segments.map((seg, i) => (
+                      <div
+                        key={seg.key}
+                        className="h-full transition-all"
+                        style={{
+                          width: `${seg.pctWidth}%`,
+                          backgroundColor: mainQuota.isLowQuota
+                            ? 'var(--status-danger)'
+                            : seg.isAddon
+                              ? 'var(--brand-accent)'
+                              : 'var(--brand-primary)',
+                          opacity: i === 0 ? 1 : 0.82,
+                          borderInlineEnd:
+                            i < segments.length - 1 ? '1px solid var(--bg-card)' : undefined,
+                        }}
+                      />
+                    ))}
+                  </div>
+                  {thresholdPct !== null && (
+                    <div
+                      className="pointer-events-none absolute -top-1 h-5 w-0.5 rounded-full"
+                      style={{
+                        insetInlineStart: `${thresholdPct}%`,
+                        backgroundColor: 'var(--text-primary)',
+                      }}
+                    />
+                  )}
+                </div>
+
+                <div
+                  className="mt-2 flex items-center justify-between text-xs tabular-nums"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <span>
+                    {formatNumber(mainQuota.used)} {unitLabel} {t('card.used').toLowerCase()}
+                  </span>
+                  {mainAlertPref?.enabled && (
+                    <span>
+                      {t('lineDetail.alertAt', {
+                        value:
+                          mainAlertPref.mode === 'percent'
+                            ? `${mainAlertPref.value}%`
+                            : `${formatNumber(mainAlertPref.value)} ${unitLabel}`,
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                {/* Bundle parts breakdown legend (matching Klue dots) */}
+                {segments.length > 0 && (
+                  <div className="mt-4 space-y-1.5">
+                    {segments.map((seg) => {
+                      const dLeft = daysUntil(seg.expiresAt);
+                      return (
+                        <div
+                          key={seg.key}
+                          className="flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{
+                                backgroundColor: seg.isAddon
+                                  ? 'var(--brand-accent)'
+                                  : 'var(--brand-primary)',
+                              }}
+                            />
+                            <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                              {lang === 'ar' && seg.nameAr ? seg.nameAr : seg.name}
+                              {dLeft !== null
+                                ? ` · ${t('lineDetail.endsInDays', { count: dLeft })}`
+                                : ''}
+                            </span>
+                          </div>
+                          <span
+                            className="shrink-0 font-mono tabular-nums"
+                            dir="ltr"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {formatNumber(seg.remaining)} / {formatNumber(seg.total)} {unitLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="mt-6 text-sm" style={{ color: 'var(--text-muted)' }}>
+                {t('card.noBundles')}
+              </p>
+            )}
+          </div>
+
+          {/* Inline quota alert row */}
+          <div
+            className="mt-6 flex items-center justify-between gap-2 pt-4 text-xs"
+            style={{ borderTop: '1px solid var(--border-default)' }}
+          >
+            <div className="flex items-center gap-2" style={{ color: 'var(--text-secondary)' }}>
+              <Bell className="h-3.5 w-3.5" style={{ color: 'var(--brand-accent)' }} />
+              <span>
+                {mainAlertPref?.enabled
+                  ? t('lineDetail.notifyWhenRemain', {
+                      value:
+                        mainAlertPref.mode === 'percent'
+                          ? `${mainAlertPref.value}%`
+                          : `${formatNumber(mainAlertPref.value)} ${unitLabel}`,
+                    })
+                  : t('lineDetail.quotaAlertOff')}
+              </span>
+            </div>
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => setAlertsLine(line)}
+                className="font-bold transition hover:underline cursor-pointer"
+                style={{ color: 'var(--brand-accent)' }}
+              >
+                {t('lineDetail.change')}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* NEXT RENEWAL PANEL */}
+        <div
+          className="flex flex-col justify-between p-6 lg:col-span-5 lg:border-s"
+          style={{ borderColor: 'var(--border-default)' }}
+        >
+          <div>
+            <div
+              className="text-[11px] font-bold uppercase tracking-wider"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              {t('lineDetail.nextRenewal')}
+            </div>
+
+            {line.renewsAt ? (
+              <>
+                <div className="mt-2 flex items-center gap-2 text-2xl font-extrabold tracking-tight">
+                  <Calendar className="h-5 w-5 shrink-0" style={{ color: 'var(--brand-accent)' }} />
+                  <span>{formatDate(line.renewsAt, lang)}</span>
+                </div>
+                <div
+                  className="mt-1 text-sm font-semibold"
+                  style={{
+                    color: line.isRenewalSoon ? 'var(--status-warn)' : 'var(--brand-accent)',
+                  }}
+                >
+                  {formatCountdown(line.renewsAt, t)}
+                </div>
+
+                {cycleStats && (
+                  <div className="mt-6 space-y-2">
+                    <div
+                      className="flex items-center justify-between text-xs"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <span>{t('lineDetail.billingCycle')}</span>
+                      <span className="font-semibold tabular-nums">
+                        {t('lineDetail.dayOfCycle', {
+                          day: cycleStats.elapsedDays,
+                          total: cycleStats.totalDays,
+                        })}
+                      </span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: 'var(--bg-raised)' }}
+                    >
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${cycleStats.pct}%`,
+                          backgroundColor: 'var(--text-primary)',
+                        }}
+                      />
+                    </div>
+                    <div
+                      className="flex items-center justify-between text-[11px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      <div>
+                        <div>{t('lineDetail.subscribed')}</div>
+                        <div className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          {formatDate(cycleStats.startIso, lang)}
+                        </div>
+                      </div>
+                      <div className="text-end">
+                        <div>{t('card.renews')}</div>
+                        <div className="font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                          {formatDate(line.renewsAt, lang)}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="mt-3 text-sm" style={{ color: 'var(--text-muted)' }}>
+                —
+              </p>
+            )}
+          </div>
+
+          {/* Inline renewal reminder switch + Change */}
+          <div
+            className="mt-6 flex items-center justify-between gap-2 pt-4 text-xs"
+            style={{ borderTop: '1px solid var(--border-default)' }}
+          >
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={line.alerts.renewal.enabled}
+                disabled={!canManage || togglingReminder}
+                onClick={() => void handleQuickToggleReminder()}
+                className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50"
+                style={{
+                  backgroundColor: line.alerts.renewal.enabled
+                    ? 'var(--brand-primary)'
+                    : 'var(--bg-raised)',
+                  border: `1px solid ${
+                    line.alerts.renewal.enabled ? 'var(--brand-primary)' : 'var(--border-strong)'
+                  }`,
+                }}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
+                    line.alerts.renewal.enabled
+                      ? 'translate-x-4 rtl:-translate-x-4'
+                      : 'translate-x-0.5 rtl:-translate-x-0.5'
+                  }`}
+                  style={{
+                    backgroundColor: line.alerts.renewal.enabled
+                      ? 'var(--brand-primary-fg)'
+                      : 'var(--text-muted)',
+                  }}
+                />
+              </button>
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {t('lineDetail.remindBefore', {
+                  value: line.alerts.renewal.value,
+                  unit:
+                    line.alerts.renewal.unit === 'hours'
+                      ? t('alertsEditor.hours').toLowerCase()
+                      : t('alertsEditor.days').toLowerCase(),
+                })}
+              </span>
+            </div>
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => setAlertsLine(line)}
+                className="font-bold transition hover:underline cursor-pointer"
+                style={{ color: 'var(--brand-accent)' }}
+              >
+                {t('lineDetail.change')}
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Middle Split Card: BALANCE (left) + LINE METADATA (right) */}
+      <section
+        className="grid grid-cols-1 overflow-hidden rounded-2xl lg:grid-cols-12"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          border: '1px solid var(--border-default)',
+        }}
+      >
+        {/* BALANCE */}
+        <div
+          className="p-6 lg:col-span-5"
+          style={{ borderBottom: '1px solid var(--border-default)' }}
+        >
+          <div
+            className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <Wallet className="h-3.5 w-3.5" />
+            <span>{t('card.balance')}</span>
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5">
+            <span className="text-3xl font-extrabold tabular-nums">
+              {line.balanceEgp !== null ? formatEgp(line.balanceEgp) : '—'}
+            </span>
+            {line.balanceEgp !== null && (
+              <span className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
+                {t('units.egp')}
+              </span>
+            )}
+          </div>
+          {rechargeAmt !== null && rechargeAmt > 0 && (
+            <p className="mt-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
+              {vatIncluded
+                ? t('lineDetail.rechargeWithVat', { amount: formatEgp(rechargeAmt) })
+                : t('lineDetail.rechargePlusVat', { amount: formatEgp(rechargeAmt) })}
+            </p>
+          )}
+        </div>
+
+        {/* LINE INFO */}
+        <div
+          className="p-6 lg:col-span-7 lg:border-s"
+          style={{ borderColor: 'var(--border-default)' }}
+        >
+          <div
+            className="text-[11px] font-bold uppercase tracking-wider"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {t('lineDetail.lineInfo')}
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 text-xs">
+            <div>
+              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.plan')}</div>
+              <div className="mt-0.5 font-semibold">{planDisplay || pkgDisplay || '—'}</div>
+            </div>
+            <div>
+              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.type')}</div>
+              <div className="mt-0.5 font-semibold capitalize">
+                {line.paymentKind ? t(`lineDetail.${line.paymentKind}`, { defaultValue: line.paymentKind }) : '—'}
+              </div>
+            </div>
+            <div>
+              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.status')}</div>
+              <div className="mt-0.5 font-semibold">{line.status || 'Active'}</div>
+            </div>
+            <div>
+              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.since')}</div>
+              <div className="mt-0.5 font-semibold">
+                {line.since ? formatDate(line.since, lang) : '—'}
+              </div>
+            </div>
+            <div>
+              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.speed')}</div>
+              <div className="mt-0.5 font-semibold" dir="ltr">
+                {line.speed
+                  ? `${formatSpeedKbps(line.speed.downKbps)} down${
+                      line.speed.upKbps ? `, ${formatSpeedKbps(line.speed.upKbps)} up` : ''
+                    }`
+                  : '—'}
+              </div>
+            </div>
+            <div>
+              <div style={{ color: 'var(--text-muted)' }}>{t('lineDetail.afterQuota')}</div>
+              <div className="mt-0.5 font-semibold" dir="ltr">
+                {line.speed?.throttledKbps ? formatSpeedKbps(line.speed.throttledKbps) : '—'}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Usage Card (This cycle | Hourly | Months + 3-col Rate Metrics) */}
+      <section
+        className="space-y-4 rounded-2xl p-6"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          border: '1px solid var(--border-default)',
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <TrendingDown className="h-4 w-4" style={{ color: 'var(--brand-accent)' }} />
+            <span>
+              {t('lineDetail.usage')}
+              {mainQuota
+                ? ` · ${lang === 'ar' && mainQuota.nameAr ? mainQuota.nameAr : mainQuota.name}`
+                : ''}
+            </span>
+          </div>
+
+          <div
+            className="inline-flex rounded-lg p-0.5"
+            style={{
+              backgroundColor: 'var(--bg-raised)',
+              border: '1px solid var(--border-default)',
+            }}
+          >
+            {(
+              [
+                ['cycle', t('lineDetail.thisCycle')],
+                ['hourly', t('analytics.hourlyView')],
+                ['months', t('lineDetail.months')],
+              ] as const
+            ).map(([key, label]) => {
+              const active = usageTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setUsageTab(key)}
+                  className="rounded-md px-3 py-1 text-xs font-semibold transition cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--brand-primary)' : 'transparent',
+                    color: active ? 'var(--brand-primary-fg)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {usageMetrics && usageMetrics.chartData.length >= 2 ? (
+          <div className="h-56 w-full" dir="ltr">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={usageMetrics.chartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
+                <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
+                <YAxis tick={{ fontSize: 11, fill: 'var(--text-muted)' }} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-default)',
+                    borderRadius: '10px',
+                    color: 'var(--text-primary)',
+                    fontSize: '12px',
+                  }}
+                  formatter={(v: number) => [`${formatNumber(v)} ${unitLabel}`, t('card.used')]}
+                />
+                <Bar dataKey="value" fill="var(--chart-primary)" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div
+            className="flex items-start gap-3 rounded-xl px-4 py-3.5 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-raised)',
+              border: '1px solid var(--border-default)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+            <div>
+              <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {t('lineDetail.notEnoughGraphTitle')}
+              </div>
+              <p className="mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                {t('lineDetail.notEnoughGraphBody')}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* 3-Column Rate Row (PER DAY | PER HOUR | AT THIS RATE) */}
+        {usageMetrics && (
+          <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-3">
+            <div>
+              <div
+                className="text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {t('lineDetail.perDay')}
+              </div>
+              <div className="mt-1 text-xl font-extrabold tabular-nums">
+                {usageMetrics.perDay !== null
+                  ? `${formatNumber(usageMetrics.perDay)} ${unitLabel}`
+                  : '—'}
+              </div>
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {usageMetrics.overDays > 0
+                  ? t('lineDetail.overDays', { count: usageMetrics.overDays })
+                  : '—'}
+              </div>
+            </div>
+
+            <div>
+              <div
+                className="text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {t('lineDetail.perHour')}
+              </div>
+              <div className="mt-1 text-xl font-extrabold tabular-nums">
+                {usageMetrics.perHour !== null
+                  ? `${formatNumber(usageMetrics.perHour)} ${unitLabel}`
+                  : '—'}
+              </div>
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {t('lineDetail.cycleAverage')}
+              </div>
+            </div>
+
+            <div>
+              <div
+                className="text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {t('lineDetail.atThisRate')}
+              </div>
+              <div
+                className="mt-1 text-xl font-extrabold"
+                style={{
+                  color: usageMetrics.runsOutBeforeRenewal
+                    ? 'var(--status-danger)'
+                    : 'var(--status-ok)',
+                }}
+              >
+                {usageMetrics.runsOutAt
+                  ? t('lineDetail.runsOutDate', { date: formatDate(usageMetrics.runsOutAt, lang) })
+                  : '—'}
+              </div>
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                {usageMetrics.runsOutAt ? formatCountdown(usageMetrics.runsOutAt, t) : '—'}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Payments Table Card */}
+      <section
+        className="overflow-hidden rounded-2xl"
+        style={{
+          backgroundColor: 'var(--bg-card)',
+          border: '1px solid var(--border-default)',
+        }}
+      >
+        <div
+          className="flex items-center gap-2 px-6 py-4 text-sm font-bold"
+          style={{ borderBottom: '1px solid var(--border-default)' }}
+        >
+          <Receipt className="h-4 w-4" style={{ color: 'var(--brand-accent)' }} />
+          <span>{t('lineDetail.payments')}</span>
+        </div>
+
+        {line.payments.length === 0 ? (
+          <div className="px-6 py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+            {t('lineDetail.noPayments')}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-start text-xs">
+              <thead>
+                <tr
+                  className="text-[11px] uppercase tracking-wider"
+                  style={{
+                    borderBottom: '1px solid var(--border-default)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <th className="px-6 py-3 text-start font-semibold">{t('lineDetail.payDate')}</th>
+                  <th className="px-6 py-3 text-start font-semibold">{t('lineDetail.payMethod')}</th>
+                  <th className="px-6 py-3 text-end font-semibold">{t('lineDetail.payAmount')}</th>
+                  <th className="px-6 py-3 text-end font-semibold">{t('lineDetail.payBalanceAfter')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {line.payments.map((p, idx) => (
+                  <tr
+                    key={`${p.at}-${idx}`}
+                    style={{ borderBottom: '1px solid var(--border-default)' }}
+                  >
+                    <td className="px-6 py-3 font-medium">{formatDate(p.at, lang)}</td>
+                    <td className="px-6 py-3" style={{ color: 'var(--text-secondary)' }}>
+                      {p.method || '—'}
+                    </td>
+                    <td className="px-6 py-3 text-end font-bold tabular-nums" dir="ltr">
+                      {formatEgp(p.amountEgp)} {t('units.egp')}
+                    </td>
+                    <td
+                      className="px-6 py-3 text-end tabular-nums"
+                      dir="ltr"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {p.balanceAfter !== null ? `${formatEgp(p.balanceAfter)} ${t('units.egp')}` : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Modals */}
+      <AddLineModal
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        onAdded={() => void onReload()}
+      />
+      <EditLineModal
+        line={editingLine}
+        defaultRefresh={linesData?.settings.refresh ?? '1h'}
+        onClose={() => setEditingLine(null)}
+        onSaved={() => void onReload()}
+      />
+      <LineAlertsModal
+        line={alertsLine}
+        onClose={() => setAlertsLine(null)}
+        onSaved={() => void onReload()}
+      />
+      <DeleteLineModal
+        line={deletingLine}
+        onClose={() => setDeletingLine(null)}
+        onDeleted={() => {
+          void onReload();
+          navigate('/');
+        }}
+      />
+    </div>
+  );
+}

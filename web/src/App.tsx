@@ -13,6 +13,7 @@ import { api } from './lib/api';
 import { Layout } from './components/Layout';
 import { CaptchaModal } from './components/modals/CaptchaModal';
 import { DashboardPage } from './pages/DashboardPage';
+import { LineDetailPage } from './pages/LineDetailPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { LoginPage } from './pages/LoginPage';
@@ -189,10 +190,14 @@ function PortalShell() {
             />
           }
         />
+        <Route
+          path="/lines/:id"
+          element={<LineDetailPage linesData={linesData} onReload={loadAll} />}
+        />
         <Route path="/analytics" element={<AnalyticsPage linesData={linesData} />} />
         <Route
           path="/settings"
-          element={<SettingsPage status={status} onReload={loadAll} />}
+          element={<SettingsPage linesData={linesData} status={status} onReload={loadAll} />}
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

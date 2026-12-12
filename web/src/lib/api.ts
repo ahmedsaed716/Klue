@@ -5,6 +5,7 @@ import type {
   ChannelsConfigResponse,
   DiscoveredLine,
   EmailConfig,
+  GlobalAlertDefaults,
   LineGroup,
   Permission,
   PortalUserRecord,
@@ -210,10 +211,27 @@ export const api = {
   deleteGroup: (id: string) =>
     request<void>(`/api/telecom/groups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  // Global Default Alerts ("Alerts for all numbers")
+  getGlobalAlerts: () => request<{ defaults: GlobalAlertDefaults }>('/api/telecom/alerts/defaults'),
+  saveGlobalAlerts: (patch: Partial<GlobalAlertDefaults>) =>
+    request<{ defaults: GlobalAlertDefaults }>('/api/telecom/alerts/defaults', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  applyGlobalAlertsToAll: (patch?: Partial<GlobalAlertDefaults>) =>
+    request<{ ok: boolean; updated: number; defaults: GlobalAlertDefaults }>(
+      '/api/telecom/alerts/apply-all',
+      {
+        method: 'POST',
+        body: JSON.stringify(patch ?? {}),
+      },
+    ),
+
   // Backup Export / Import
-  exportBackup: async () => {
+  exportBackup: async (ids?: string[]) => {
     const token = getStoredToken();
-    const res = await fetch('/api/telecom/export', {
+    const query = ids && ids.length > 0 ? `?ids=${encodeURIComponent(ids.join(','))}` : '';
+    const res = await fetch(`/api/telecom/export${query}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new ApiError(`Export failed (HTTP ${res.status})`, res.status);
