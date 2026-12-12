@@ -132,7 +132,7 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const { lang, clock, setActiveCarrier } = useTheme();
+  const { lang, clock } = useTheme();
   const { canManage } = useAuth();
 
   const [usageTab, setUsageTab] = useState<UsageViewTab>('cycle');
@@ -162,12 +162,6 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
     [allLines, line],
   );
   const vatIncluded = Boolean(linesData?.settings.vatIncluded);
-
-  // Sync Match-Carrier theme overlay with currently viewed line
-  useEffect(() => {
-    setActiveCarrier(line?.carrier ?? null);
-    return () => setActiveCarrier(null);
-  }, [line?.carrier, setActiveCarrier]);
 
   // Reset selected bundle & period index when switching lines or tab
   useEffect(() => {

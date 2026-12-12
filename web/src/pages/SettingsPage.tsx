@@ -96,8 +96,6 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
     setBrand,
     mode,
     setMode,
-    matchCarrier,
-    setMatchCarrier,
     clock,
     setClock,
     soundEnabled,
@@ -493,26 +491,21 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
           {/* ── 1. GENERAL TAB (Screenshot 4) ────────────────────────────────── */}
           {activeTab === 'general' && (
             <div className="space-y-6">
-              {/* Theme Visual Cards: Light | Dark | Match carrier */}
+              {/* Theme Visual Cards: Light | Dark */}
               <div>
                 <label className="mb-2.5 block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
                   {t('settings.appearance.modeLabel')}
                 </label>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 max-w-md">
                   {/* Light Card */}
                   <button
                     type="button"
-                    onClick={() => {
-                      setMode('light');
-                      setMatchCarrier(false);
-                    }}
+                    onClick={() => setMode('light')}
                     className="overflow-hidden rounded-xl text-start transition cursor-pointer"
                     style={{
                       backgroundColor: 'var(--bg-raised)',
                       border: `2px solid ${
-                        mode === 'light' && !matchCarrier
-                          ? 'var(--brand-primary)'
-                          : 'var(--border-default)'
+                        mode === 'light' ? 'var(--brand-primary)' : 'var(--border-default)'
                       }`,
                     }}
                   >
@@ -528,17 +521,12 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
                   {/* Dark Card */}
                   <button
                     type="button"
-                    onClick={() => {
-                      setMode('dark');
-                      setMatchCarrier(false);
-                    }}
+                    onClick={() => setMode('dark')}
                     className="overflow-hidden rounded-xl text-start transition cursor-pointer"
                     style={{
                       backgroundColor: 'var(--bg-raised)',
                       border: `2px solid ${
-                        mode === 'dark' && !matchCarrier
-                          ? 'var(--brand-primary)'
-                          : 'var(--border-default)'
+                        mode === 'dark' ? 'var(--brand-primary)' : 'var(--border-default)'
                       }`,
                     }}
                   >
@@ -550,33 +538,7 @@ export function SettingsPage({ linesData, status, onReload }: SettingsPageProps)
                     </div>
                     <div className="px-3 py-2 text-xs font-bold">{t('settings.appearance.dark')}</div>
                   </button>
-
-                  {/* Match Carrier Card (WE purple, Vodafone red, Orange orange, dark) */}
-                  <button
-                    type="button"
-                    onClick={() => setMatchCarrier(!matchCarrier)}
-                    className="overflow-hidden rounded-xl text-start transition cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--bg-raised)',
-                      border: `2px solid ${
-                        matchCarrier ? 'var(--brand-primary)' : 'var(--border-default)'
-                      }`,
-                    }}
-                  >
-                    <div className="grid h-12 grid-cols-4">
-                      <div style={{ backgroundColor: '#6D28D9' }} />
-                      <div style={{ backgroundColor: '#E60000' }} />
-                      <div style={{ backgroundColor: '#FF7900' }} />
-                      <div style={{ backgroundColor: '#18181B' }} />
-                    </div>
-                    <div className="px-3 py-2 text-xs font-bold">
-                      {t('settings.appearance.matchCarrier')}
-                    </div>
-                  </button>
                 </div>
-                <p className="mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {t('settings.appearance.matchCarrierHelp')}
-                </p>
               </div>
 
               {/* Dual Brand System Switcher (Odoo | Paradigm) */}

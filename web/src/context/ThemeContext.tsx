@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { BrandTheme, Carrier, ColorMode } from '../../shared/types';
+import type { BrandTheme, ColorMode } from '../../shared/types';
 import { applyDocumentLanguage } from '../i18n';
 
 interface ThemeContextValue {
@@ -10,10 +10,6 @@ interface ThemeContextValue {
   mode: ColorMode;
   setMode: (mode: ColorMode) => void;
   toggleMode: () => void;
-  matchCarrier: boolean;
-  setMatchCarrier: (enabled: boolean) => void;
-  activeCarrier: Carrier | null;
-  setActiveCarrier: (carrier: Carrier | null) => void;
   clock: '24h' | '12h';
   setClock: (clock: '24h' | '12h') => void;
   soundEnabled: boolean;
@@ -26,7 +22,6 @@ interface ThemeContextValue {
 
 const BRAND_KEY = 'klue_portal_brand';
 const MODE_KEY = 'klue_portal_mode';
-const MATCH_CARRIER_KEY = 'klue_portal_match_carrier';
 const CLOCK_KEY = 'klue_portal_clock';
 const SOUND_KEY = 'klue_portal_sound';
 
@@ -53,14 +48,6 @@ function getInitialMode(): ColorMode {
   return 'light';
 }
 
-function getInitialMatchCarrier(): boolean {
-  try {
-    return window.localStorage.getItem(MATCH_CARRIER_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
 function getInitialClock(): '24h' | '12h' {
   try {
     return window.localStorage.getItem(CLOCK_KEY) === '12h' ? '12h' : '24h';
@@ -81,13 +68,21 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { i18n } = useTranslation();
   const [brand, setBrandState] = useState<BrandTheme>(getInitialBrand);
   const [mode, setModeState] = useState<ColorMode>(getInitialMode);
-  const [matchCarrier, setMatchCarrierState] = useState<boolean>(getInitialMatchCarrier);
-  const [activeCarrier, setActiveCarrier] = useState<Carrier | null>(null);
   const [clock, setClockState] = useState<'24h' | '12h'>(getInitialClock);
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(getInitialSound);
   const [lang, setLangState] = useState<'en' | 'ar'>(
     i18n.language === 'ar' ? 'ar' : 'en',
   );
+
+  // Ensure brand colors are never overridden by carrier tinting
+  useEffect(() => {
+    document.documentElement.removeAttribute('data-carrier-accent');
+    try {
+      window.localStorage.removeItem('klue_portal_match_carrier');
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-brand', brand);
@@ -106,19 +101,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       // ignore
     }
   }, [mode]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(MATCH_CARRIER_KEY, String(matchCarrier));
-    } catch {
-      // ignore
-    }
-    if (matchCarrier && activeCarrier) {
-      document.documentElement.setAttribute('data-carrier-accent', activeCarrier);
-    } else {
-      document.documentElement.removeAttribute('data-carrier-accent');
-    }
-  }, [matchCarrier, activeCarrier]);
 
   useEffect(() => {
     try {
@@ -147,7 +129,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const toggleBrand = () => setBrandState((prev) => (prev === 'odoo' ? 'paradigm' : 'odoo'));
   const setMode = (next: ColorMode) => setModeState(next);
   const toggleMode = () => setModeState((prev) => (prev === 'light' ? 'dark' : 'light'));
-  const setMatchCarrier = (next: boolean) => setMatchCarrierState(next);
   const setClock = (next: '24h' | '12h') => setClockState(next);
   const setSoundEnabled = (next: boolean) => setSoundEnabledState(next);
   const setLang = (next: 'en' | 'ar') => setLangState(next);
@@ -162,10 +143,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
         mode,
         setMode,
         toggleMode,
-        matchCarrier,
-        setMatchCarrier,
-        activeCarrier,
-        setActiveCarrier,
         clock,
         setClock,
         soundEnabled,
