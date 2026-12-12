@@ -8,6 +8,7 @@
   "nav": {
     "dashboard": "Dashboard",
     "analytics": "Usage Analytics",
+    "speedTest": "Speed Test",
     "settings": "Settings",
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar"
@@ -589,6 +590,35 @@
     "addNow": "Add",
     "added": "Added",
     "done": "Done"
+  },
+  "speedTest": {
+    "title": "Internet Speed Test",
+    "subtitle": "Measure real-time download, upload, ping, and jitter against Cloudflare's global edge.",
+    "localNote": "Measures the internet connection this server/device is currently connected to (~15–25 MB per run). Tag a line below to compare against its subscribed speed and keep a history log.",
+    "tagLine": "Tag with telecom line (optional)",
+    "untagged": "Current Connection (Untagged)",
+    "startBtn": "Start Speed Test",
+    "runAgainBtn": "Run Again",
+    "stopBtn": "Stop",
+    "phaseReady": "Ready",
+    "phasePing": "Measuring Ping...",
+    "phaseDownload": "Testing Download...",
+    "phaseUpload": "Testing Upload...",
+    "phaseDone": "Complete",
+    "failed": "Speed test failed",
+    "download": "Download",
+    "upload": "Upload",
+    "ping": "Ping",
+    "jitter": "Jitter",
+    "subscribedSpeed": "Subscribed plan speed: {{speed}} Mbps",
+    "dataUsed": "Data used",
+    "trendTitle": "Speed History Trend",
+    "historyTitle": "Recent Speed Tests",
+    "allTests": "All tests",
+    "noHistory": "No speed tests recorded yet. Click Start Speed Test above to measure your connection.",
+    "colDate": "Date",
+    "colLine": "Line / Branch",
+    "colServer": "Edge Server"
   },
   "common": {
     "loading": "Loading...",

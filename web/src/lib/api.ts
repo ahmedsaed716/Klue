@@ -13,6 +13,8 @@ import type {
   PortalUserRecord,
   RefreshEvery,
   ReportPeriod,
+  SpeedTestProgressEvent,
+  SpeedTestResult,
   TelegramConfig,
   TelegramLinkResponse,
   TelecomLinesResponse,
@@ -232,6 +234,50 @@ export const api = {
   // Live Debug Console Logs
   getLogs: (limit = 300) => request<{ logs: LogEntry[] }>(`/api/telecom/logs?limit=${limit}`),
   clearLogs: () => request<void>('/api/telecom/logs', { method: 'DELETE' }),
+
+  // Internet Speed Test
+  listSpeedTests: (limit = 50, lineId?: string) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (lineId) params.set('lineId', lineId);
+    return request<{ tests: SpeedTestResult[] }>(`/api/telecom/speedtest/history?${params.toString()}`);
+  },
+  deleteSpeedTest: (id: string) =>
+    request<void>(`/api/telecom/speedtest/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runSpeedTestStream: (
+    opts: { lineId?: string | null; lineLabel?: string | null },
+    onEvent: (evt: SpeedTestProgressEvent) => void,
+    onError?: (err: string) => void,
+  ) => {
+    const token = getStoredToken();
+    const params = new URLSearchParams();
+    if (token) params.set('token', token);
+    if (opts.lineId) params.set('lineId', opts.lineId);
+    if (opts.lineLabel) params.set('lineLabel', opts.lineLabel);
+    const es = new EventSource(`/api/telecom/speedtest/run?${params.toString()}`);
+    let finished = false;
+    es.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(msg.data) as SpeedTestProgressEvent;
+        if (parsed.type === 'done' || parsed.type === 'error') {
+          finished = true;
+          es.close();
+        }
+        onEvent(parsed);
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    es.onerror = () => {
+      if (!finished) {
+        es.close();
+        onError?.('Speed test connection interrupted');
+      }
+    };
+    return () => {
+      finished = true;
+      es.close();
+    };
+  },
 
   // Backup Export / Import (supports passphrase-sealed .klue files!)
   exportBackup: async (opts?: { ids?: string[]; passphrase?: string } | string[]) => {

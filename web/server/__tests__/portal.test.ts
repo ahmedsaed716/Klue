@@ -30,6 +30,7 @@ import {
 } from '../engine/carriers/vodafone.js';
 import { parseOrangeDate, parseOrangeDslUsage } from '../engine/carriers/orange.js';
 import { WeCaptchaOnnxSolver } from '../engine/captchaModel.js';
+import { runInternetSpeedTest } from '../engine/speedTest.js';
 
 function generateSelfSignedCert(): { certPem: string; keyPem: string; fingerprint: string } {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'klue-test-cert-'));
@@ -1069,6 +1070,71 @@ describe('Pure Node.js Native Engine (SQLite + WE/Vodafone/Orange parsers, zero 
       const logsJson = (await logsRes.json()) as { logs: Array<{ target: string; message: string }> };
       assert.ok(logsJson.logs.length >= 2);
       assert.ok(logsJson.logs.some((l) => l.target === 'transfer'));
+
+      // 10. Internet Speed Test engine + SQLite history CRUD against local mock edge server
+      const mockEdge = http.createServer((req, res) => {
+        const u = new URL(req.url || '/', 'http://127.0.0.1');
+        if (u.pathname === '/cdn-cgi/trace') {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('ip=197.55.1.10\ncolo=CAI\n');
+          return;
+        }
+        if (u.pathname === '/__down') {
+          const n = Math.min(256_000, Math.max(0, Number(u.searchParams.get('bytes')) || 0));
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+          res.end(Buffer.alloc(n, 0x61));
+          return;
+        }
+        if (u.pathname === '/__up') {
+          req.resume();
+          req.on('end', () => {
+            res.writeHead(200);
+            res.end('ok');
+          });
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise<void>((resolve) => mockEdge.listen(0, '127.0.0.1', resolve));
+      const edgePort = (mockEdge.address() as { port: number }).port;
+      try {
+        const phases: string[] = [];
+        const measured = await runInternetSpeedTest({
+          baseUrl: `http://127.0.0.1:${edgePort}`,
+          downloadStages: [32_000, 128_000],
+          uploadStages: [32_000, 64_000],
+          onProgress: (e) => phases.push(e.phase),
+        });
+        assert.equal(measured.serverLocation, 'Cloudflare (CAI)');
+        assert.equal(measured.publicIp, '197.55.1.10');
+        assert.ok(measured.downloadMbps > 0);
+        assert.ok(measured.uploadMbps > 0);
+        assert.ok(phases.includes('ping') && phases.includes('download') && phases.includes('upload'));
+
+        // Save & read & delete via SQLite + HTTP API
+        const saved = instance.db.insertSpeedTest({
+          lineId,
+          lineLabel: 'Branch 1',
+          ...measured,
+        });
+        const histRes = await fetch(`${base}/api/telecom/speedtest/history`, {
+          headers: authHeaders,
+        });
+        assert.equal(histRes.status, 200);
+        const histJson = (await histRes.json()) as { tests: Array<{ id: string; serverLocation: string }> };
+        assert.equal(histJson.tests.length, 1);
+        assert.equal(histJson.tests[0].id, saved.id);
+        assert.equal(histJson.tests[0].serverLocation, 'Cloudflare (CAI)');
+
+        const delSpeedRes = await fetch(`${base}/api/telecom/speedtest/${encodeURIComponent(saved.id)}`, {
+          method: 'DELETE',
+          headers: authHeaders,
+        });
+        assert.equal(delSpeedRes.status, 204);
+      } finally {
+        await new Promise<void>((resolve) => mockEdge.close(() => resolve()));
+      }
     } finally {
       instance.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

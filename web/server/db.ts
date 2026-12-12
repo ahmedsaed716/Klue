@@ -12,6 +12,7 @@ import type {
   RefreshEvery,
   ReportPeriod,
   SharedTelecomSettings,
+  SpeedTestResult,
 } from '../shared/types.js';
 import type { PortalConfig } from './config.js';
 import { decryptSecret, encryptSecret, isEncryptedPayload } from './crypto.js';
@@ -130,6 +131,23 @@ export class PortalDb {
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_telecom_lines_unique
         ON telecom_lines(carrier, line_type, number);
+
+      CREATE TABLE IF NOT EXISTS speed_tests (
+        id TEXT PRIMARY KEY,
+        line_id TEXT,
+        line_label TEXT,
+        download_mbps REAL NOT NULL,
+        upload_mbps REAL NOT NULL,
+        ping_ms REAL NOT NULL,
+        jitter_ms REAL NOT NULL,
+        bytes_used INTEGER NOT NULL DEFAULT 0,
+        server_location TEXT,
+        public_ip TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_speed_tests_created
+        ON speed_tests(created_at DESC);
     `);
   }
 
@@ -568,6 +586,81 @@ export class PortalDb {
 
   public deleteTelecomLine(id: string): boolean {
     const res = this.sqlite.prepare('DELETE FROM telecom_lines WHERE id = ?').run(id);
+    return res.changes > 0;
+  }
+
+  // ── Speed Test History ──────────────────────────────────────────────────────
+
+  public insertSpeedTest(input: Omit<SpeedTestResult, 'id' | 'createdAt'>): SpeedTestResult {
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    this.sqlite
+      .prepare(
+        `INSERT INTO speed_tests (
+          id, line_id, line_label, download_mbps, upload_mbps,
+          ping_ms, jitter_ms, bytes_used, server_location, public_ip, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.lineId ?? null,
+        input.lineLabel ?? null,
+        input.downloadMbps,
+        input.uploadMbps,
+        input.pingMs,
+        input.jitterMs,
+        Math.round(input.bytesUsed || 0),
+        input.serverLocation ?? null,
+        input.publicIp ?? null,
+        createdAt,
+      );
+    return { id, ...input, createdAt };
+  }
+
+  public listSpeedTests(limit = 50, lineId?: string): SpeedTestResult[] {
+    const cap = Math.min(200, Math.max(1, limit));
+    type Row = {
+      id: string;
+      line_id: string | null;
+      line_label: string | null;
+      download_mbps: number;
+      upload_mbps: number;
+      ping_ms: number;
+      jitter_ms: number;
+      bytes_used: number;
+      server_location: string | null;
+      public_ip: string | null;
+      created_at: string;
+    };
+    const rows = (
+      lineId
+        ? this.sqlite
+            .prepare(
+              'SELECT * FROM speed_tests WHERE line_id = ? ORDER BY created_at DESC LIMIT ?',
+            )
+            .all(lineId, cap)
+        : this.sqlite
+            .prepare('SELECT * FROM speed_tests ORDER BY created_at DESC LIMIT ?')
+            .all(cap)
+    ) as Row[];
+
+    return rows.map((r) => ({
+      id: r.id,
+      lineId: r.line_id,
+      lineLabel: r.line_label,
+      downloadMbps: r.download_mbps,
+      uploadMbps: r.upload_mbps,
+      pingMs: r.ping_ms,
+      jitterMs: r.jitter_ms,
+      bytesUsed: r.bytes_used,
+      serverLocation: r.server_location,
+      publicIp: r.public_ip,
+      createdAt: r.created_at,
+    }));
+  }
+
+  public deleteSpeedTest(id: string): boolean {
+    const res = this.sqlite.prepare('DELETE FROM speed_tests WHERE id = ?').run(id);
     return res.changes > 0;
   }
 }

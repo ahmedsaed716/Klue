@@ -5,6 +5,7 @@ import {
   BarChart3,
   ChevronLeft,
   ChevronRight,
+  Gauge,
   Globe,
   LayoutDashboard,
   LogOut,
@@ -38,6 +39,7 @@ export function Layout({ status, children }: LayoutProps) {
   const navItems = [
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, end: true },
     { to: '/analytics', label: t('nav.analytics'), icon: BarChart3, end: false },
+    { to: '/speedtest', label: t('nav.speedTest'), icon: Gauge, end: false },
     { to: '/settings', label: t('nav.settings'), icon: Settings, end: false },
   ];
 
@@ -58,9 +60,11 @@ export function Layout({ status, children }: LayoutProps) {
   const pageTitle =
     location.pathname.startsWith('/analytics')
       ? t('nav.analytics')
-      : location.pathname.startsWith('/settings')
-        ? t('nav.settings')
-        : t('nav.dashboard');
+      : location.pathname.startsWith('/speedtest')
+        ? t('nav.speedTest')
+        : location.pathname.startsWith('/settings')
+          ? t('nav.settings')
+          : t('nav.dashboard');
 
   const CollapseIcon = isRtl
     ? collapsed

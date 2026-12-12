@@ -29,6 +29,7 @@ import {
 import { CarrierFetchError } from '../engine/http.js';
 import type { NativeTelecomEngine } from '../engine/nativeEngine.js';
 import { TransferError } from '../engine/transfer.js';
+import { runInternetSpeedTest } from '../engine/speedTest.js';
 
 interface RawKlueServerSettings {
   name: string;
@@ -1191,6 +1192,92 @@ export function createTelecomRouter(
     if (isNative && nativeEngine) nativeEngine.logs.clear();
     res.status(204).end();
   });
+
+  // ── Live Internet Speed Test (Cloudflare Edge + SQLite History) ─────────────
+  router.get('/speedtest/history', requireAuth(), requirePermission('telecom_view'), (req, res) => {
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    const lineId = typeof req.query.lineId === 'string' && req.query.lineId.trim()
+      ? req.query.lineId.trim()
+      : undefined;
+    res.json({ tests: db.listSpeedTests(limit, lineId) });
+  });
+
+  router.get(
+    '/speedtest/run',
+    requireAuth({ allowQueryToken: true }),
+    requirePermission('telecom_manage'),
+    async (req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const lineId =
+        typeof req.query.lineId === 'string' && req.query.lineId.trim()
+          ? req.query.lineId.trim()
+          : null;
+      const lineLabel =
+        typeof req.query.lineLabel === 'string' && req.query.lineLabel.trim()
+          ? req.query.lineLabel.trim()
+          : null;
+
+      const controller = new AbortController();
+      req.on('close', () => controller.abort());
+
+      const sendEvent = (payload: Record<string, unknown>) => {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        }
+      };
+
+      try {
+        nativeEngine?.logs.info('speedtest', 'Starting live internet speed test...');
+        const measurement = await runInternetSpeedTest({
+          signal: controller.signal,
+          onProgress: (evt) => sendEvent(evt as unknown as Record<string, unknown>),
+        });
+        const saved = db.insertSpeedTest({
+          lineId,
+          lineLabel,
+          ...measurement,
+        });
+        nativeEngine?.logs.info(
+          'speedtest',
+          `Completed: ${saved.downloadMbps} Mbps down / ${saved.uploadMbps} Mbps up / ${saved.pingMs} ms ping`,
+        );
+        sendEvent({
+          type: 'done',
+          phase: 'done',
+          progress: 100,
+          ...measurement,
+          result: saved,
+        });
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          const message = err instanceof Error ? err.message : 'Speed test failed';
+          nativeEngine?.logs.error('speedtest', message);
+          sendEvent({ type: 'error', phase: 'error', progress: 0, error: message });
+        }
+      } finally {
+        if (!res.writableEnded) res.end();
+      }
+    },
+  );
+
+  router.delete(
+    '/speedtest/:id',
+    requireAuth(),
+    requirePermission('telecom_manage'),
+    (req, res) => {
+      const deleted = db.deleteSpeedTest(String(req.params.id).trim());
+      if (!deleted) {
+        res.status(404).json({ error: 'Speed test entry not found' });
+        return;
+      }
+      res.status(204).end();
+    },
+  );
 
   // ── .klue / JSON Export & Import (Argon2id + XChaCha20-Poly1305 compatible) ─
   router.get('/export', requireAuth(), requirePermission('telecom_manage'), (req, res) => {

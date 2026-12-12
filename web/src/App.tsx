@@ -15,6 +15,7 @@ import { CaptchaModal } from './components/modals/CaptchaModal';
 import { DashboardPage } from './pages/DashboardPage';
 import { LineDetailPage } from './pages/LineDetailPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
+import { SpeedTestPage } from './pages/SpeedTestPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { LoginPage } from './pages/LoginPage';
 
@@ -206,6 +207,7 @@ function PortalShell() {
           element={<LineDetailPage linesData={linesData} onReload={loadAll} />}
         />
         <Route path="/analytics" element={<AnalyticsPage linesData={linesData} />} />
+        <Route path="/speedtest" element={<SpeedTestPage linesData={linesData} />} />
         <Route
           path="/settings"
           element={<SettingsPage linesData={linesData} status={status} onReload={loadAll} />}

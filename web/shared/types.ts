@@ -434,3 +434,37 @@ export interface DiscoveredLine {
   mainSummary: string | null;
   alreadyAdded: boolean;
 }
+
+// ── Internet Speed Test ──────────────────────────────────────────────────────
+
+export type SpeedTestPhase = 'idle' | 'ping' | 'download' | 'upload' | 'done' | 'error';
+
+export interface SpeedTestResult {
+  id: string;
+  lineId: string | null;
+  lineLabel: string | null;
+  downloadMbps: number;
+  uploadMbps: number;
+  pingMs: number;
+  jitterMs: number;
+  bytesUsed: number;
+  serverLocation: string | null;
+  publicIp: string | null;
+  createdAt: string;
+}
+
+export interface SpeedTestProgressEvent {
+  type: 'progress' | 'done' | 'error';
+  phase: SpeedTestPhase;
+  progress: number; // 0..100
+  pingMs?: number;
+  jitterMs?: number;
+  downloadMbps?: number;
+  uploadMbps?: number;
+  currentMbps?: number;
+  bytesUsed?: number;
+  serverLocation?: string | null;
+  publicIp?: string | null;
+  result?: SpeedTestResult;
+  error?: string;
+}
