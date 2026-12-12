@@ -328,6 +328,25 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       used: number;
       isCurrent: boolean;
     };
+    const fmtMonthShort = (ym: string) => {
+      const d = new Date(`${ym}-01T12:00:00Z`);
+      return Number.isNaN(d.getTime())
+        ? ym
+        : d.toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+            month: 'short',
+            year: 'numeric',
+          });
+    };
+    const fmtMonthLong = (ym: string) => {
+      const d = new Date(`${ym}-01T12:00:00Z`);
+      return Number.isNaN(d.getTime())
+        ? ym
+        : d.toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+            month: 'long',
+            year: 'numeric',
+          });
+    };
+
     const periods: PeriodDescriptor[] =
       usageTab === 'cycles'
         ? (cyclePoints.length > 0
@@ -342,27 +361,47 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
                 },
               ]
           ).map((c, idx, arr) => ({
-            label: c.label === 'Current' ? formatDate(c.startDate, lang).replace(/^[^,]+,\s*/, '').slice(0, 6) : c.label,
+            label:
+              c.label === 'Current'
+                ? formatDate(c.startDate, lang).replace(/^[^,]+,\s*/, '').slice(0, 6)
+                : c.label,
             rangeText:
               c.startDate && c.endDate
                 ? `${formatDate(c.startDate, lang).replace(/^[^,]+,\s*/, '')} – ${formatDate(c.endDate, lang).replace(/^[^,]+,\s*/, '')}`
                 : c.label,
             startDate: c.startDate,
             endDate: c.endDate || '9999-99-99',
-            used: Math.round(c.used * 100) / 100,
+            used: Math.round(c.used * 1000) / 1000,
             isCurrent: idx === arr.length - 1,
           }))
         : (monthlyPoints.length > 0
             ? monthlyPoints
             : [{ month: new Date().toISOString().slice(0, 7), used: 0 }]
-          ).map((m, idx, arr) => ({
-            label: m.month,
-            rangeText: m.month,
-            startDate: `${m.month}-01`,
-            endDate: `${m.month}-31`,
-            used: Math.round(m.used * 100) / 100,
-            isCurrent: idx === arr.length - 1,
-          }));
+          ).map((m, idx, arr) => {
+            const [yr, mo] = m.month.split('-').map(Number);
+            const lastDay = yr && mo ? new Date(Date.UTC(yr, mo, 0)).getUTCDate() : 31;
+            return {
+              label: fmtMonthShort(m.month),
+              rangeText: fmtMonthLong(m.month),
+              startDate: `${m.month}-01`,
+              endDate: `${m.month}-${String(lastDay).padStart(2, '0')}`,
+              used: Math.round(m.used * 1000) / 1000,
+              isCurrent: idx === arr.length - 1,
+            };
+          });
+
+    const maxPeriodUsed = Math.max(0, ...periods.map((p) => p.used));
+    const useMonthMbScale =
+      usageTab === 'months' &&
+      activeBundle.unit === 'gb' &&
+      maxPeriodUsed > 0 &&
+      maxPeriodUsed < 1;
+    const overviewPeriods = periods.map((p) => ({
+      ...p,
+      displayUsed: useMonthMbScale
+        ? Math.round(p.used * 1024)
+        : Math.round(p.used * 100) / 100,
+    }));
 
     const clampedIdx =
       periods.length === 0
@@ -388,12 +427,47 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       periodDaily.length > 0
         ? Math.round(periodDaily.reduce((s, d) => s + d.used, 0) * 1000) / 1000
         : selectedPeriod?.used ?? 0;
+
+    // Fill full calendar day range from period start up to today (if current) or period end
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const spanEndIso = selectedPeriod
+      ? selectedPeriod.isCurrent
+        ? todayIso < selectedPeriod.endDate
+          ? todayIso
+          : selectedPeriod.endDate
+        : selectedPeriod.endDate
+      : todayIso;
+    const calendarDays: Array<{ date: string; label: string; used: number }> = [];
+    if (selectedPeriod) {
+      const dailyMap = new Map(periodDaily.map((d) => [d.date, d.used]));
+      const startTs = Date.parse(`${selectedPeriod.startDate}T00:00:00Z`);
+      const endTs = Date.parse(`${spanEndIso}T00:00:00Z`);
+      if (!Number.isNaN(startTs) && !Number.isNaN(endTs) && endTs >= startTs) {
+        const spanDays = Math.min(35, Math.floor((endTs - startTs) / 86_400_000) + 1);
+        for (let i = 0; i < spanDays; i++) {
+          const d = new Date(startTs + i * 86_400_000);
+          const iso = d.toISOString().slice(0, 10);
+          const dayNum = d.getUTCDate();
+          const label =
+            i === 0
+              ? d.toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', {
+                  day: 'numeric',
+                  month: 'short',
+                })
+              : String(dayNum);
+          calendarDays.push({ date: iso, label, used: dailyMap.get(iso) ?? 0 });
+        }
+      }
+    }
+
     const periodDaysCount =
-      periodDaily.length > 0
-        ? periodDaily.length
-        : selectedPeriod?.isCurrent && cycleStats
-          ? cycleStats.elapsedDays
-          : 1;
+      calendarDays.length > 0
+        ? calendarDays.length
+        : periodDaily.length > 0
+          ? periodDaily.length
+          : selectedPeriod?.isCurrent && cycleStats
+            ? cycleStats.elapsedDays
+            : 1;
     const periodPerDay = periodDaysCount > 0 ? periodUsedTotal / periodDaysCount : 0;
 
     let busiestDay: { date: string; used: number } | null = null;
@@ -425,14 +499,15 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
 
     const rawBreakdown =
       granularity === 'days'
-        ? periodDaily.map((d) => ({
-            label: d.date.slice(8).replace(/^0/, ''),
-            fullDate: d.date,
-            value: d.used,
-          }))
+        ? (calendarDays.length > 0
+            ? calendarDays
+            : periodDaily.map((d) => ({
+                label: d.date.slice(8).replace(/^0/, ''),
+                used: d.used,
+              }))
+          ).map((d) => ({ label: d.label, value: d.used }))
         : hourOfDayTotals.map((val, hr) => ({
             label: `${String(hr).padStart(2, '0')}:00`,
-            fullDate: `${String(hr).padStart(2, '0')}:00`,
             value: val,
           }));
     const maxBreakdown = Math.max(0, ...rawBreakdown.map((b) => b.value));
@@ -455,7 +530,8 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
       runsOutBeforeRenewal,
       activeSamples,
       usedBars: granularity === 'hours' ? usedHourlySeries : usedDailySeries,
-      periods,
+      periods: overviewPeriods,
+      useMonthMbScale,
       selectedPeriodIdx: clampedIdx,
       selectedPeriod,
       periodUsedTotal,
@@ -1512,7 +1588,9 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
               >
                 {usageTab === 'cycles'
                   ? t('lineDetail.usedPerCycle', { unit: unitLabel })
-                  : t('lineDetail.usedPerMonth', { unit: unitLabel })}
+                  : t('lineDetail.usedPerMonth', {
+                      unit: usageMetrics.useMonthMbScale ? t('units.mb') : unitLabel,
+                    })}
               </div>
               <div className="h-40 w-full" dir="ltr">
                 <ResponsiveContainer width="100%" height="100%">
@@ -1550,16 +1628,19 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
                         color: 'var(--text-primary)',
                         fontSize: '12px',
                       }}
-                      formatter={(v: number) => [`${formatNumber(v)} ${unitLabel}`, t('card.used')]}
+                      formatter={(v: number) => [
+                        `${formatNumber(v)} ${usageMetrics.useMonthMbScale ? t('units.mb') : unitLabel}`,
+                        t('card.used'),
+                      ]}
                     />
-                    {mainQuota && mainQuota.total > 0 && (
+                    {usageTab === 'cycles' && mainQuota && mainQuota.total > 0 && (
                       <ReferenceLine
                         y={mainQuota.total}
                         stroke="var(--text-muted)"
                         strokeDasharray="3 3"
                       />
                     )}
-                    <Bar dataKey="used" fill="var(--chart-primary)" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="displayUsed" fill="var(--chart-primary)" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -1618,12 +1699,14 @@ export function LineDetailPage({ linesData, onReload }: LineDetailPageProps) {
                   )}
                 </div>
                 <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {mainQuota && mainQuota.total > 0
-                    ? `${Math.round((usageMetrics.periodUsedTotal / mainQuota.total) * 100)}% ${t(
-                        'lineDetail.ofTotal',
-                        { total: formatNumber(mainQuota.total), unit: unitLabel },
-                      )}`
-                    : '—'}
+                  {usageTab === 'months'
+                    ? t('lineDetail.overDays', { count: usageMetrics.periodDaysCount })
+                    : mainQuota && mainQuota.total > 0
+                      ? `${Math.round((usageMetrics.periodUsedTotal / mainQuota.total) * 100)}% ${t(
+                          'lineDetail.ofTotal',
+                          { total: formatNumber(mainQuota.total), unit: unitLabel },
+                        )}`
+                      : '—'}
                 </div>
               </div>
 
