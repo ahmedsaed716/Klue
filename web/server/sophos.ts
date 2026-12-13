@@ -8,6 +8,16 @@ import type { GatewayFailoverManager } from './engine/gatewayFailover.js';
 const SOPHOS_CLIENT_ID_KEY = 'sophos:client_id';
 const SOPHOS_CLIENT_SECRET_KEY = 'sophos:client_secret';
 
+function decodeHtmlEntities(text: string | undefined): string | undefined {
+  if (!text) return text;
+  return text
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
 function safeTokenEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
@@ -144,7 +154,7 @@ export function createSophosRouter(
         alerts: (alertData.items ?? []).map((a) => ({
           id: a.id,
           severity: a.severity,
-          description: a.description,
+          description: decodeHtmlEntities(a.description),
           raisedAt: a.raisedAt,
           type: a.type,
         })),

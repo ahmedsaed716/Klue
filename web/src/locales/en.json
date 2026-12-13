@@ -640,6 +640,7 @@
     "daysAgo": "{{count}}d ago"
   },
   "sophos": {
+    "navLabel": "Sophos Failover",
     "title": "Sophos Monitoring & WAN Failover",
     "subtitle": "Automatic WAN quota failover probes for Sophos Firewall (SFOS) and live Sophos Central status.",
     "refresh": "Refresh",

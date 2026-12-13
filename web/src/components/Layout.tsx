@@ -41,7 +41,7 @@ export function Layout({ status, children }: LayoutProps) {
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, end: true },
     { to: '/analytics', label: t('nav.analytics'), icon: BarChart3, end: false },
     { to: '/speedtest', label: t('nav.speedTest'), icon: Gauge, end: false },
-    ...(canManage ? [{ to: '/sophos', label: t('sophos.title'), icon: ShieldCheck, end: false }] : []),
+    ...(canManage ? [{ to: '/sophos', label: t('sophos.navLabel'), icon: ShieldCheck, end: false }] : []),
     { to: '/settings', label: t('nav.settings'), icon: Settings, end: false },
   ];
 

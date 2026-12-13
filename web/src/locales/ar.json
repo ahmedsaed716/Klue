@@ -640,6 +640,7 @@
     "daysAgo": "منذ {{count}} ي"
   },
   "sophos": {
+    "navLabel": "تحويل Sophos",
     "title": "مراقبة Sophos وتحويل خطوط WAN",
     "subtitle": "فحص تلقائي للباقة لتحويل خطوط الإنترنت على جدار حماية Sophos (SFOS) ومراقبة Sophos Central.",
     "refresh": "تحديث",
