@@ -6,6 +6,8 @@ import cookieParser from 'cookie-parser';
 import type { PortalConfig } from './config.js';
 import { PortalDb } from './db.js';
 import { createAuthRouter } from './auth.js';
+import { createSophosRouter } from './sophos.js';
+import { GatewayFailoverManager } from './engine/gatewayFailover.js';
 import { createTelecomRouter } from './routes/telecom.js';
 import {
   defaultCarrierFetcher,
@@ -57,8 +59,15 @@ export function createApp(config: PortalConfig, options: CreateAppOptions = {}):
     });
   });
 
+  const gatewayFailover = new GatewayFailoverManager(
+    db,
+    nativeEngine,
+    options.enableScheduler ?? config.nodeEnv !== 'test',
+  );
+
   app.use('/api/auth', createAuthRouter(config, db));
   app.use('/api/telecom', createTelecomRouter(config, db, nativeEngine));
+  app.use('/api/sophos', createSophosRouter(config, db, gatewayFailover));
 
   const clientDir = path.resolve(__dirname, '../client');
   if (fs.existsSync(clientDir)) {
@@ -74,6 +83,7 @@ export function createApp(config: PortalConfig, options: CreateAppOptions = {}):
     config,
     nativeEngine,
     close: () => {
+      void gatewayFailover.close();
       nativeEngine?.close();
       db.close();
     },

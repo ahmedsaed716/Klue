@@ -40,3 +40,11 @@ cd web
 npm run typecheck
 npm test
 ```
+
+### Sophos Central monitoring
+
+Create a tenant-level Sophos Central API service principal with read-only access to firewalls and alerts. Set `SOPHOS_CLIENT_ID` and `SOPHOS_CLIENT_SECRET` in the server environment and restart the portal. The Sophos monitoring page is available to users with `telecom_manage`; credentials stay on the server. It shows firewall-to-Central connectivity and up to 20 recent firewall alerts, not live WAN status or speed tests. The separately connected Codex plugin does not provide credentials to this application.
+
+### Local quota-probe experiment
+
+`server/engine/localQuotaProbe.ts` is a local-only experiment and is not started by the portal. It binds only to `127.0.0.1`; it must not be used as a production Sophos health check. The test simulates three independent TCP ports and uses the read-only WE quota evaluator, including unknown or stale data. Closing the process makes every probe unreachable, which Sophos could interpret as a WAN failure. No safe failover design or VPS deployment has been established.

@@ -326,6 +326,10 @@ export class PortalDb {
       .run(key, stored, encryptedFlag, new Date().toISOString());
   }
 
+  public deleteSetting(key: string): void {
+    this.sqlite.prepare('DELETE FROM settings WHERE key = ?').run(key);
+  }
+
   /**
    * Resolves Klue Server connection settings.
    * Environment variables ALWAYS take priority and are NEVER decrypted.

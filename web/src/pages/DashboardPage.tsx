@@ -13,7 +13,6 @@ import {
   Radio,
   RefreshCw,
   Search,
-  Server,
   Signal,
   Wifi,
   WifiOff,
@@ -263,7 +262,6 @@ export function DashboardPage({
   };
 
   const serverConnected = Boolean(status?.connected);
-  const serverConfigured = status ? status.configured : true;
 
   return (
     <div className="space-y-5">
@@ -502,7 +500,7 @@ export function DashboardPage({
       )}
 
       {/* Compact KPI Summary Strip */}
-      <section className="grid grid-cols-2 gap-3 xl:grid-cols-4">
+      <section className="grid grid-cols-2 gap-3 xl:grid-cols-3">
         <div
           className="flex items-center justify-between rounded-xl px-4 py-3"
           style={{
@@ -585,35 +583,6 @@ export function DashboardPage({
           </div>
         </div>
 
-        <div
-          className="flex items-center justify-between rounded-xl px-4 py-3"
-          style={{
-            backgroundColor: 'var(--bg-card)',
-            border: '1px solid var(--border-default)',
-          }}
-        >
-          <div>
-            <div className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
-              {t('kpi.serverStatus')}
-            </div>
-            <div className="mt-0.5 text-base font-bold">
-              {serverConnected
-                ? t('kpi.serverOnline')
-                : serverConfigured
-                  ? t('kpi.serverOffline')
-                  : t('kpi.serverNotSet')}
-            </div>
-          </div>
-          <div
-            className="flex h-8 w-8 items-center justify-center rounded-lg"
-            style={{
-              backgroundColor: serverConnected ? 'var(--status-ok-bg)' : 'var(--status-danger-bg)',
-              color: serverConnected ? 'var(--status-ok)' : 'var(--status-danger)',
-            }}
-          >
-            <Server className="h-4 w-4" />
-          </div>
-        </div>
       </section>
 
       {/* Filter & Search Bar */}

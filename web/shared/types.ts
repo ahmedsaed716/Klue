@@ -488,3 +488,57 @@ export interface SpeedTestProgressEvent {
   result?: SpeedTestResult;
   error?: string;
 }
+
+// ── Sophos Central Monitoring & WAN Quota Failover ───────────────────────────
+
+export type GatewayFailoverOverride = 'auto' | 'force_healthy' | 'force_low';
+export type GatewayQuotaState = 'healthy' | 'low' | 'unknown';
+
+export interface GatewayFailoverRule {
+  id: string;
+  name: string;
+  slug: string;
+  lineId: string;
+  enabled: boolean;
+  thresholdGb: number;
+  maxStaleMinutes: number;
+  tcpPort: number | null;
+  override: GatewayFailoverOverride;
+  probeToken: string | null;
+}
+
+export interface GatewayFailoverRuleStatus extends GatewayFailoverRule {
+  state: GatewayQuotaState;
+  remainingGb: number | null;
+  reason: string;
+  httpStatus: 200 | 503;
+  httpProbePath: string;
+  tcpListening: boolean;
+  tcpBoundPort: number | null;
+  tcpError: string | null;
+  lineDisplayName: string | null;
+  lineNumber: string | null;
+  lineCarrier: Carrier | null;
+  lineFetchedAt: string | null;
+}
+
+export interface SophosMonitorResponse {
+  configured: boolean;
+  envManaged?: boolean;
+  hasStoredCredentials?: boolean;
+  encryptionEnabled?: boolean;
+  checkedAt?: string;
+  firewalls?: Array<{
+    name?: string;
+    model?: string;
+    firmwareVersion?: string;
+    connected: boolean | null;
+  }>;
+  alerts?: Array<{
+    id?: string;
+    severity?: string;
+    description?: string;
+    raisedAt?: string;
+    type?: string;
+  }>;
+}

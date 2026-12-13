@@ -14,6 +14,7 @@ import {
   Palette,
   Radio,
   Settings,
+  ShieldCheck,
   Sun,
   Wifi,
   WifiOff,
@@ -31,7 +32,7 @@ interface LayoutProps {
 export function Layout({ status, children }: LayoutProps) {
   const { t } = useTranslation();
   const { brand, toggleBrand, mode, toggleMode, lang, toggleLang, isRtl } = useTheme();
-  const { user, logout } = useAuth();
+  const { user, logout, canManage } = useAuth();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -40,6 +41,7 @@ export function Layout({ status, children }: LayoutProps) {
     { to: '/', label: t('nav.dashboard'), icon: LayoutDashboard, end: true },
     { to: '/analytics', label: t('nav.analytics'), icon: BarChart3, end: false },
     { to: '/speedtest', label: t('nav.speedTest'), icon: Gauge, end: false },
+    ...(canManage ? [{ to: '/sophos', label: t('sophos.title'), icon: ShieldCheck, end: false }] : []),
     { to: '/settings', label: t('nav.settings'), icon: Settings, end: false },
   ];
 
@@ -58,7 +60,9 @@ export function Layout({ status, children }: LayoutProps) {
     .toUpperCase();
 
   const pageTitle =
-    location.pathname.startsWith('/analytics')
+    location.pathname.startsWith('/sophos')
+      ? t('sophos.title')
+      : location.pathname.startsWith('/analytics')
       ? t('nav.analytics')
       : location.pathname.startsWith('/speedtest')
         ? t('nav.speedTest')

@@ -6,6 +6,8 @@ import type {
   ChannelsConfigResponse,
   DiscoveredLine,
   EmailConfig,
+  GatewayFailoverOverride,
+  GatewayFailoverRuleStatus,
   GlobalAlertDefaults,
   GroupPinnedBundle,
   LineGroup,
@@ -15,6 +17,7 @@ import type {
   RefreshEvery,
   ReportPeriod,
   SaveSpeedTestPayload,
+  SophosMonitorResponse,
   SpeedTestResult,
   TelegramConfig,
   TelegramLinkResponse,
@@ -107,6 +110,53 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  // Sophos Central Monitoring & WAN Quota Failover
+  getSophosMonitor: () => request<SophosMonitorResponse>('/api/sophos/monitor'),
+  saveSophosCredentials: (payload: { clientId?: string; clientSecret?: string; clear?: boolean }) =>
+    request<{ ok: boolean; configured: boolean }>('/api/sophos/credentials', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  listSophosFailoverRules: () =>
+    request<{ rules: GatewayFailoverRuleStatus[]; bindHost: string }>('/api/sophos/failover'),
+  createSophosFailoverRule: (payload: {
+    name: string;
+    slug?: string;
+    lineId: string;
+    enabled?: boolean;
+    thresholdGb?: number;
+    maxStaleMinutes?: number;
+    tcpPort?: number | null;
+    override?: GatewayFailoverOverride;
+    probeToken?: string | null;
+  }) =>
+    request<{ rule: GatewayFailoverRuleStatus }>('/api/sophos/failover', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSophosFailoverRule: (
+    id: string,
+    patch: Partial<{
+      name: string;
+      slug: string;
+      lineId: string;
+      enabled: boolean;
+      thresholdGb: number;
+      maxStaleMinutes: number;
+      tcpPort: number | null;
+      override: GatewayFailoverOverride;
+      probeToken: string | null;
+    }>,
+  ) =>
+    request<{ rule: GatewayFailoverRuleStatus }>(
+      `/api/sophos/failover/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+  deleteSophosFailoverRule: (id: string) =>
+    request<void>(`/api/sophos/failover/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   // Auth
   getAuthConfig: () => request<AuthConfigResponse>('/api/auth/config'),
   login: (email: string, password: string) =>
