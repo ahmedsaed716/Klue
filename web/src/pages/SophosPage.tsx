@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  ExternalLink,
   KeyRound,
   Loader2,
   Pencil,
@@ -290,6 +291,17 @@ export function SophosPage({ linesData }: SophosPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="https://central.sophos.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition hover:opacity-90"
+            style={cardStyle}
+          >
+            <ExternalLink className="h-3.5 w-3.5" style={{ color: 'var(--brand-accent)' }} />
+            {t('sophos.openCentral')}
+          </a>
+
           <button
             type="button"
             onClick={() => void refreshAll()}
